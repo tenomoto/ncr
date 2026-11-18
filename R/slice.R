@@ -725,6 +725,9 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
 
   # Numeric coordinate matching (with longitude wrap support)
   if (is.numeric(spec)) {
+    if (length(spec) > 2L) {
+      spec <- range(spec, na.rm = TRUE)
+    }
     cvals <- vals
     if (dmeta$axis == "lon") {
       # Align spec with coordinate convention (0..360 vs -180..180)
@@ -743,7 +746,7 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
         return(1L)
       }
       return(which.min(abs(cvals - spec)))
-    } else if (length(spec) == 2L) {
+    } else {
       r <- range(spec, na.rm = TRUE)
       idx <- which(cvals >= r[1L] & cvals <= r[2L])
       if (length(idx) == 0L) {
@@ -752,9 +755,6 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
         idx <- seq.int(min(i1, i2), max(i1, i2))
       }
       return(sort(unique(idx)))
-    } else {
-      idx <- unique(vapply(spec, function(v) which.min(abs(cvals - v)), integer(1)))
-      return(sort(idx))
     }
   }
 

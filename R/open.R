@@ -164,7 +164,12 @@ print.ncr_meta <- function(x, ...) {
 
 .fmt_state_val <- function(v) {
   if (is.null(v)) return("all")
-  if (inherits(v, "AsIs")) return( paste0("I(", paste(v, collapse = ":"), ")") )
+  if (inherits(v, "AsIs")) {
+    u <- unclass(v)
+    if (length(u) > 2L) u <- c(u[1L], u[length(u)])
+    return(paste0("I(", paste(u, collapse = ":"), ")"))
+  }
+  if (length(v) > 2L) v <- c(v[1L], v[length(v)])
   paste(as.character(v), collapse = ":")
 }
 

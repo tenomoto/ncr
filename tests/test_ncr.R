@@ -95,11 +95,13 @@ stopifnot(inherits(dt, "ncr_slice") && identical(dt$units, "K"))
 spd <- sqrt(nc$u^2 + nc$v^2)
 stopifnot(inherits(spd, "ncr_slice") && all(spd$z >= 0))
 
-# Stateful slicing via nc_set
-nc_set(lon = c(100, 200), lat = c(0, 60), lev = 850, time = 2)
+# Stateful slicing via nc_set (both c() and : range syntax)
+nc_set(lon = 100:200, lat = 0:60, lev = 850, time = 2)
 s_sub <- nc$temp
 stopifnot(all(s_sub$x >= 100 & s_sub$x <= 200))
 stopifnot(all(s_sub$y >= 0 & s_sub$y <= 60))
+stopifnot(identical(s_sub$z, nc["temp", lon = c(100, 200), lat = c(0, 60), lev = 850, time = 2]$z))
+stopifnot(identical(nc["temp", lon = 140, lev = 1000:300]$y, nc["temp", lon = 140, lev = c(1000, 300)]$y))
 nc_reset()
 
 # Vector slice and scalar + vector slice
