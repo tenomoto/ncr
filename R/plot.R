@@ -266,7 +266,9 @@ alt2pres <- function(z, p0 = 1013.25, H = 7.2) {
 #'   world coastlines (`maps::map()`), optional map projections (`proj`), and
 #'   self-scaling wind/current vectors (`drawvec()`).
 #' * **Hovmoeller Diagrams (`lon`-`time` or `lat`-`time`)**: Filled/line
-#'   contours with formatted `POSIXct` time axes and degree labels.
+#'   contours with formatted `POSIXct` time axes and degree labels. By default,
+#'   when time is on the y-axis (`time_axis = "y"`), time runs downward from
+#'   top to bottom following meteorological convention (`time_rev = NULL`).
 #' * **Vertical Cross-Sections (`lon`-`lev` or `lat`-`lev`)**: Inverted
 #'   log-pressure or linear-pressure axis on the left and standard-atmosphere
 #'   height (`km`) on the right (or height on the left and pressure on the
@@ -309,6 +311,11 @@ alt2pres <- function(z, p0 = 1013.25, H = 7.2) {
 #'   vertical axis logarithmically in pressure (default `TRUE`).
 #' @param time_axis For Hovmoeller diagrams, which axis carries time: `"y"`
 #'   (default) or `"x"`.
+#' @param time_rev Logical; for Hovmoeller diagrams, whether to reverse the
+#'   time axis. Defaults to `NULL`, which reverses the time axis when
+#'   `time_axis = "y"` (time running top-to-bottom, as traditionally done in
+#'   meteorology) and keeps time increasing left-to-right when
+#'   `time_axis = "x"`. Set to `FALSE` or `TRUE` to override explicitly.
 #' @param uv Optional character vector `c("u", "v")` (when `x` is `"ncr"`) or
 #'   `"ncr_slice"` vector object to overlay arrows on a scalar plot.
 #' @param skip Integer subsampling factor for vector arrows (default `1L`).
@@ -357,6 +364,7 @@ plot.ncr <- function(x,
                      col = NULL,
                      zlog = TRUE,
                      time_axis = "y",
+                     time_rev = NULL,
                      skip = 1L,
                      uvref = NA,
                      length = 0.05,
@@ -387,6 +395,7 @@ plot.ncr <- function(x,
     col       = col,
     zlog      = zlog,
     time_axis = time_axis,
+    time_rev  = time_rev,
     skip      = skip,
     uvref     = uvref,
     length    = length,
@@ -422,6 +431,7 @@ plot.ncr_slice <- function(x,
                            col = NULL,
                            zlog = TRUE,
                            time_axis = "y",
+                           time_rev = NULL,
                            skip = 1L,
                            uvref = NA,
                            length = 0.05,
@@ -465,7 +475,7 @@ plot.ncr_slice <- function(x,
   if (x$plot_type == "hovmoeller") {
     .plot_hovmoeller_slice(
       x, filled = filled, contour = contour, nlevels = nlevels,
-      levels = levels, col = col, time_axis = time_axis,
+      levels = levels, col = col, time_axis = time_axis, time_rev = time_rev,
       skip = skip, uvref = uvref, length = length,
       main = main, sub = sub, xlab = xlab, ylab = ylab, ...
     )
@@ -613,6 +623,7 @@ nc_hovmoeller <- function(x,
                           k = missing_arg(),
                           t = missing_arg(),
                           time_axis = "y",
+                          time_rev = NULL,
                           filled = TRUE,
                           contour = TRUE,
                           ...) {
@@ -637,7 +648,8 @@ nc_hovmoeller <- function(x,
   } else {
     stop("'x' must be an 'ncr' or 'ncr_slice' object.", call. = FALSE)
   }
-  plot.ncr_slice(s, filled = filled, contour = contour, time_axis = time_axis, ...)
+  plot.ncr_slice(s, filled = filled, contour = contour,
+                 time_axis = time_axis, time_rev = time_rev, ...)
 }
 
 #' @rdname nc_hovmoeller
@@ -1208,9 +1220,10 @@ nc_xsection <- function(x,
 }
 
 .plot_hovmoeller_slice <- function(x, filled, contour, nlevels, levels, col,
-                                   time_axis = "y", skip, uvref, length,
+                                   time_axis = "y", time_rev = NULL, skip, uvref, length,
                                    main, sub = NULL, xlab, ylab, ...) {
   time_on_y <- tolower(time_axis)[1L] != "x"
+  rev_time <- if (is.null(time_rev)) time_on_y else isTRUE(time_rev)
   # In .slice_single_var, active_dims[[1]] is spatial (lon/lat) and active_dims[[2]] is time
   s_dim <- x$x_dim
   t_dim <- x$y_dim
@@ -1266,6 +1279,13 @@ nc_xsection <- function(x,
 
   xlim <- range(xv, na.rm = TRUE)
   ylim <- range(yv, na.rm = TRUE)
+  if (rev_time) {
+    if (time_on_y) {
+      ylim <- rev(ylim)
+    } else {
+      xlim <- rev(xlim)
+    }
+  }
   graphics::plot(NA, xlim = xlim, ylim = ylim, xlab = xlab, ylab = ylab_plot,
                  main = main, sub = sub, xaxs = "i", yaxs = "i", axes = FALSE, ...)
   if (!is.na(ylab_line) && nzchar(ylab)) {

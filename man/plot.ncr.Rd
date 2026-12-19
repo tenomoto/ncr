@@ -24,6 +24,7 @@
   col = NULL,
   zlog = TRUE,
   time_axis = "y",
+  time_rev = NULL,
   skip = 1L,
   uvref = NA,
   length = 0.05,
@@ -57,6 +58,7 @@
   col = NULL,
   zlog = TRUE,
   time_axis = "y",
+  time_rev = NULL,
   skip = 1L,
   uvref = NA,
   length = 0.05,
@@ -172,6 +174,12 @@ vertical axis logarithmically in pressure (default `TRUE`).}
 \item{time_axis}{For Hovmoeller diagrams, which axis carries time: `"y"`
 (default) or `"x"`.}
 
+\item{time_rev}{Logical; for Hovmoeller diagrams, whether to reverse the
+time axis. Defaults to `NULL`, which reverses the time axis when
+`time_axis = "y"` (time running top-to-bottom, as traditionally done in
+meteorology) and keeps time increasing left-to-right when
+`time_axis = "x"`. Set to `FALSE` or `TRUE` to override explicitly.}
+
 \item{skip}{Integer subsampling factor for vector arrows (default `1L`).}
 
 \item{uvref}{Reference vector length passed to [drawvec()].}
@@ -199,7 +207,9 @@ Automatically detects the slice geometry and produces:
   world coastlines (`maps::map()`), optional map projections (`proj`), and
   self-scaling wind/current vectors (`drawvec()`).
 * **Hovmoeller Diagrams (`lon`-`time` or `lat`-`time`)**: Filled/line
-  contours with formatted `POSIXct` time axes and degree labels.
+  contours with formatted `POSIXct` time axes and degree labels. By default,
+  when time is on the y-axis (`time_axis = "y"`), time runs downward from
+  top to bottom following meteorological convention (`time_rev = NULL`).
 * **Vertical Cross-Sections (`lon`-`lev` or `lat`-`lev`)**: Inverted
   log-pressure or linear-pressure axis on the left and standard-atmosphere
   height (`km`) on the right (or height on the left and pressure on the

@@ -17,6 +17,7 @@ nc_hovmoeller(
   k = missing_arg(),
   t = missing_arg(),
   time_axis = "y",
+  time_rev = NULL,
   filled = TRUE,
   contour = TRUE,
   ...
@@ -53,6 +54,12 @@ scalar + vector `c("temp", "u", "v")`.}
 
 \item{time_axis}{For Hovmoeller diagrams, which axis carries time: `"y"`
 (default) or `"x"`.}
+
+\item{time_rev}{Logical; for Hovmoeller diagrams, whether to reverse the
+time axis. Defaults to `NULL`, which reverses the time axis when
+`time_axis = "y"` (time running top-to-bottom, as traditionally done in
+meteorology) and keeps time increasing left-to-right when
+`time_axis = "x"`. Set to `FALSE` or `TRUE` to override explicitly.}
 
 \item{filled}{Logical; if `TRUE` (default for scalar `plot()`), draws filled
 contours with a colorbar via [fields::image.plot()].}

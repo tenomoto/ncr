@@ -166,9 +166,26 @@ plot(nc, "temp", proj = "npstere", lat = c(30, 90))
 plot(nc, "temp", proj = "spstere", lat = c(-90, -30))
 plot(nc, "temp", proj = "lambert", lon = c(100, 180), lat = c(15, 65))
 
-# Hovmoeller diagrams (time on Y and time on X)
+# Hovmoeller diagrams (time on Y reversed by default, optional override, and time on X)
 nc_hovmoeller(nc, "temp", lat = 0, time_axis = "y")
+usr_hov_y <- graphics::par("usr")
+stopifnot(usr_hov_y[3L] > usr_hov_y[4L])
+
+nc_hovmoeller(nc, "temp", lat = 0, time_axis = "y", time_rev = FALSE)
+usr_hov_y_up <- graphics::par("usr")
+stopifnot(usr_hov_y_up[3L] < usr_hov_y_up[4L])
+
 nc_hovmoeller(nc, "temp", lat = 0, time_axis = "x")
+usr_hov_x <- graphics::par("usr")
+stopifnot(usr_hov_x[1L] < usr_hov_x[2L], usr_hov_x[3L] < usr_hov_x[4L])
+
+nc_hovmoeller(nc, "temp", lat = 0, time_axis = "x", time_rev = TRUE)
+usr_hov_x_rev <- graphics::par("usr")
+stopifnot(usr_hov_x_rev[1L] > usr_hov_x_rev[2L])
+
+plot(nc["temp", lat = 0, time = NULL])
+usr_hov_slice <- graphics::par("usr")
+stopifnot(usr_hov_slice[3L] > usr_hov_slice[4L])
 
 # Vertical cross-sections (log-pressure and linear pressure, with dual pressure/height axes)
 nc_xsection(nc, "temp", lon = 140, zlog = TRUE)
