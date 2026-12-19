@@ -460,8 +460,13 @@ plot.ncr_slice <- function(x,
   if (is.null(map)) {
     map <- nc_get()$map
   }
+  proj_explicit <- !is.null(proj)
   if (is.null(proj)) {
     proj <- nc_get()$proj
+  }
+  if (isTRUE(x$is_projected) && !proj_explicit &&
+      tolower(trimws(as.character(proj)[1L])) %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", "")) {
+    proj <- "native"
   }
   if (is.null(lon0)) lon0 <- nc_get()$lon0
   if (is.null(lat0)) lat0 <- nc_get()$lat0
@@ -579,16 +584,29 @@ points.ncr_slice <- function(x, skip = 1L, uvref = NA, length = 0.05, col = "bla
     stop("'points.ncr_slice' requires a vector slice (created with c('u', 'v') or uv = c('u', 'v')).",
          call. = FALSE)
   }
+  proj_explicit <- !is.null(proj)
   if (is.null(proj)) proj <- nc_get()$proj
+  if (isTRUE(x$is_projected) && !proj_explicit &&
+      tolower(trimws(as.character(proj)[1L])) %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", "")) {
+    proj <- "native"
+  }
   if (is.null(lon0)) lon0 <- nc_get()$lon0
   if (is.null(lat0)) lat0 <- nc_get()$lat0
   proj_norm <- tolower(trimws(as.character(proj)[1L]))
   is_proj <- (x$plot_type == "lonlat") &&
-    !(proj_norm %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", ""))
+    !(proj_norm %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", "", "native"))
   if (is_proj) {
     .draw_projected_vectors(x$x, x$y, x$u, x$v, proj = proj_norm,
                             lon0 = lon0, lat0 = lat0,
-                            skip = skip, uvref = uvref, length = length)
+                            skip = skip, uvref = uvref, length = length,
+                            lon2d = x$lon2d, lat2d = x$lat2d)
+  } else if (isTRUE(x$is_projected) && !is.null(x$lon2d) && !is.null(x$lat2d)) {
+    uv_g <- if (!isFALSE(x$uv_earth_rel)) {
+      .rotate_uv_to_grid(x$x, x$y, x$lon2d, x$lat2d, x$u, x$v)
+    } else {
+      list(u = x$u, v = x$v)
+    }
+    drawvec(x$x, x$y, uv_g$u, uv_g$v, length = length, uvref = uvref, skip = skip, col = col, ...)
   } else {
     drawvec(x$x, x$y, x$u, x$v, length = length, uvref = uvref, skip = skip, col = col, ...)
   }
@@ -807,7 +825,9 @@ nc_xsection <- function(x,
 
 .overlay_world_map <- function(xlim, ylim, map = TRUE, proj = "lonlat",
                                lon0 = NULL, lat0 = NULL, lat_lim = NULL,
-                               col = "gray25", lwd = 0.8) {
+                               col = "gray25", lwd = 0.8,
+                               grid_x = NULL, grid_y = NULL,
+                               grid_lon2d = NULL, grid_lat2d = NULL) {
   if (is.null(map) || isFALSE(map)) return(invisible(NULL))
 
   # Custom list(x, y) polyline
@@ -815,6 +835,9 @@ nc_xsection <- function(x,
     m <- list(x = map$x, y = map$y)
     if (proj == "lonlat") {
       graphics::lines(m$x, m$y, col = col, lwd = lwd)
+    } else if (proj == "native" && !is.null(grid_lon2d) && !is.null(grid_lat2d)) {
+      pm <- .lonlat_to_xy_grid(m$x, m$y, grid_x, grid_y, grid_lon2d, grid_lat2d)
+      graphics::lines(pm$x, pm$y, col = col, lwd = lwd)
     } else {
       if (!is.null(lat_lim)) {
         out <- !is.na(m$y) & (m$y < lat_lim[1L] | m$y > lat_lim[2L])
@@ -877,6 +900,23 @@ nc_xsection <- function(x,
                   col = col_i, lwd = lwd_i, interior = show_interior),
         error = function(e) NULL
       )
+    } else if (proj == "native" && !is.null(grid_lon2d) && !is.null(grid_lat2d)) {
+      m <- tryCatch(
+        maps::map(db, regions = regions_arg, exact = exact_arg,
+                  xlim = xlim + c(-2, 2), ylim = ylim + c(-2, 2),
+                  wrap = wrap, plot = FALSE, fill = FALSE, interior = show_interior),
+        error = function(e) {
+          tryCatch(
+            maps::map(db, regions = regions_arg, exact = exact_arg,
+                      plot = FALSE, fill = FALSE, interior = show_interior),
+            error = function(e2) NULL
+          )
+        }
+      )
+      if (!is.null(m)) {
+        pm <- .lonlat_to_xy_grid(m$x, m$y, grid_x, grid_y, grid_lon2d, grid_lat2d)
+        graphics::lines(pm$x, pm$y, col = col_i, lwd = lwd_i)
+      }
     } else {
       m <- tryCatch(
         maps::map(db, regions = regions_arg, exact = exact_arg,
@@ -900,8 +940,10 @@ nc_xsection <- function(x,
                            nlevels, levels, col, skip, uvref, length,
                            add, main, sub = NULL, xlab, ylab, ...) {
   proj_norm <- tolower(trimws(as.character(proj)[1L]))
-  is_proj <- (x$plot_type == "lonlat") &&
-    !(proj_norm %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", ""))
+  is_proj <- (x$plot_type == "lonlat") && (
+    !(proj_norm %in% c("lonlat", "cylindrical", "equirectangular", "eqc", "none", "", "native")) ||
+    (isTRUE(x$is_projected) && proj_norm != "native")
+  )
 
   if (is_proj) {
     .plot_projected_2d(
@@ -917,10 +959,30 @@ nc_xsection <- function(x,
   xv <- x$x
   yv <- x$y
   z  <- x$z
+  is_native_proj <- isTRUE(x$is_projected) && !is.null(x$lon2d) && !is.null(x$lat2d)
   lc <- .compute_levels_cols(z, nlevels = nlevels, levels = levels, col = col)
   if (is.null(main)) main <- .default_title(x)
-  if (is.null(xlab)) xlab <- if (x$x_dim$axis == "lon") "Longitude" else x$x_dim$name
-  if (is.null(ylab)) ylab <- if (x$y_dim$axis == "lat") "Latitude"  else x$y_dim$name
+  use_km <- is_native_proj &&
+    tolower(x$x_dim$units) %in% c("m", "meter", "meters") &&
+    max(abs(c(xv, yv)), na.rm = TRUE) >= 10000
+  if (is.null(xlab)) {
+    xlab <- if (is_native_proj) {
+      paste0(x$x_dim$name, if (use_km) " [km]" else if (nzchar(x$x_dim$units)) sprintf(" [%s]", x$x_dim$units) else "")
+    } else if (x$x_dim$axis == "lon") {
+      "Longitude"
+    } else {
+      x$x_dim$name
+    }
+  }
+  if (is.null(ylab)) {
+    ylab <- if (is_native_proj) {
+      paste0(x$y_dim$name, if (use_km) " [km]" else if (nzchar(x$y_dim$units)) sprintf(" [%s]", x$y_dim$units) else "")
+    } else if (x$y_dim$axis == "lat") {
+      "Latitude"
+    } else {
+      x$y_dim$name
+    }
+  }
 
   if (isTRUE(add)) {
     if (isTRUE(filled)) {
@@ -932,7 +994,12 @@ nc_xsection <- function(x,
                         ...)
     }
     if (isTRUE(x$has_uv) && !is.null(x$u) && !is.null(x$v)) {
-      drawvec(xv, yv, x$u, x$v, length = length, uvref = uvref, skip = skip)
+      uv_g <- if (is_native_proj && !isFALSE(x$uv_earth_rel)) {
+        .rotate_uv_to_grid(xv, yv, x$lon2d, x$lat2d, x$u, x$v)
+      } else {
+        list(u = x$u, v = x$v)
+      }
+      drawvec(xv, yv, uv_g$u, uv_g$v, length = length, uvref = uvref, skip = skip)
     }
     return(invisible(x))
   }
@@ -947,8 +1014,13 @@ nc_xsection <- function(x,
 
   xlim <- range(xv, na.rm = TRUE)
   ylim <- range(yv, na.rm = TRUE)
-  graphics::plot(NA, xlim = xlim, ylim = ylim, xlab = xlab, ylab = ylab,
-                 main = main, sub = sub, xaxs = "i", yaxs = "i", axes = FALSE, ...)
+  if (is_native_proj) {
+    graphics::plot(NA, xlim = xlim, ylim = ylim, asp = 1, xlab = xlab, ylab = ylab,
+                   main = main, sub = sub, xaxs = "i", yaxs = "i", axes = FALSE, ...)
+  } else {
+    graphics::plot(NA, xlim = xlim, ylim = ylim, xlab = xlab, ylab = ylab,
+                   main = main, sub = sub, xaxs = "i", yaxs = "i", axes = FALSE, ...)
+  }
 
   if (isTRUE(filled)) {
     graphics::.filled.contour(xv, yv, z, levels = lc$levels, col = lc$cols)
@@ -962,25 +1034,47 @@ nc_xsection <- function(x,
     }
   }
 
-  if (!isFALSE(map) && !is.null(map) && x$plot_type == "lonlat") {
+  if (is_native_proj) {
+    .draw_projected_grid_graticule(xv, yv, x$lon2d, x$lat2d)
+    if (!isFALSE(map) && !is.null(map)) {
+      .overlay_world_map(range(x$lon2d, na.rm = TRUE), range(x$lat2d, na.rm = TRUE),
+                         map = map, proj = "native",
+                         grid_x = xv, grid_y = yv,
+                         grid_lon2d = x$lon2d, grid_lat2d = x$lat2d)
+    }
+  } else if (!isFALSE(map) && !is.null(map) && x$plot_type == "lonlat") {
     .overlay_world_map(xlim, ylim, map = map, proj = "lonlat")
   }
 
   if (isTRUE(x$has_uv) && !is.null(x$u) && !is.null(x$v)) {
     uv_u <- if (!is.null(x$uv_units)) x$uv_units else x$units
-    drawvec(xv, yv, x$u, x$v, length = length, uvref = uvref, skip = skip,
+    uv_g <- if (is_native_proj && !isFALSE(x$uv_earth_rel)) {
+      .rotate_uv_to_grid(xv, yv, x$lon2d, x$lat2d, x$u, x$v)
+    } else {
+      list(u = x$u, v = x$v)
+    }
+    drawvec(xv, yv, uv_g$u, uv_g$v, length = length, uvref = uvref, skip = skip,
             ref_legend = TRUE, ref_units = uv_u)
   }
 
-  if (x$x_dim$axis == "lon") {
-    .format_deg_axis(1, .pretty_deg_ticks(xlim, "lon"), "lon")
+  if (is_native_proj) {
+    tx <- pretty(xlim, n = 6L)
+    ty <- pretty(ylim, n = 6L)
+    tx <- tx[tx >= xlim[1L] & tx <= xlim[2L]]
+    ty <- ty[ty >= ylim[1L] & ty <= ylim[2L]]
+    graphics::axis(1, at = tx, labels = if (use_km) format(tx / 1000, trim = TRUE) else format(tx, trim = TRUE))
+    graphics::axis(2, at = ty, labels = if (use_km) format(ty / 1000, trim = TRUE) else format(ty, trim = TRUE))
   } else {
-    graphics::axis(1)
-  }
-  if (x$y_dim$axis == "lat") {
-    .format_deg_axis(2, .pretty_deg_ticks(ylim, "lat"), "lat")
-  } else {
-    graphics::axis(2)
+    if (x$x_dim$axis == "lon") {
+      .format_deg_axis(1, .pretty_deg_ticks(xlim, "lon"), "lon")
+    } else {
+      graphics::axis(1)
+    }
+    if (x$y_dim$axis == "lat") {
+      .format_deg_axis(2, .pretty_deg_ticks(ylim, "lat"), "lat")
+    } else {
+      graphics::axis(2)
+    }
   }
   graphics::box()
 
@@ -998,25 +1092,35 @@ nc_xsection <- function(x,
 .plot_projected_2d <- function(x, filled, contour, map, proj, lon0, lat0,
                                nlevels, levels, col, skip, uvref, length,
                                main, sub = NULL, ...) {
+  has_2d <- !is.null(x$lon2d) && !is.null(x$lat2d)
   lon <- x$x
   lat <- x$y
   z   <- x$z
-  nx  <- length(lon)
-  ny  <- length(lat)
+  nx  <- nrow(z)
+  ny  <- ncol(z)
 
   lc <- .compute_levels_cols(z, nlevels = nlevels, levels = levels, col = col)
   if (is.null(main)) main <- .default_title(x)
 
-  # Cell edges for filled quad rendering
-  dlon <- if (nx > 1L) diff(lon) else 1
-  dlat <- if (ny > 1L) diff(lat) else 1
-  lon_e <- c(lon[1L] - dlon[1L] / 2, lon[-nx] + dlon / 2, lon[nx] + dlon[nx - 1L] / 2)
-  lat_e <- c(lat[1L] - dlat[1L] / 2, lat[-ny] + dlat / 2, lat[ny] + dlat[ny - 1L] / 2)
-  lat_e <- pmax(pmin(lat_e, 89.9), -89.9)
+  if (has_2d) {
+    LON_E <- as.vector(.corners_2d(x$lon2d))
+    LAT_E <- as.vector(pmax(pmin(.corners_2d(x$lat2d), 89.9), -89.9))
+    lon_rng <- range(x$lon2d, na.rm = TRUE)
+    lat_rng <- range(x$lat2d, na.rm = TRUE)
+  } else {
+    # Cell edges for filled quad rendering
+    dlon <- if (nx > 1L) diff(lon) else 1
+    dlat <- if (ny > 1L) diff(lat) else 1
+    lon_e <- c(lon[1L] - dlon[1L] / 2, lon[-nx] + dlon / 2, lon[nx] + dlon[nx - 1L] / 2)
+    lat_e <- c(lat[1L] - dlat[1L] / 2, lat[-ny] + dlat / 2, lat[ny] + dlat[ny - 1L] / 2)
+    lat_e <- pmax(pmin(lat_e, 89.9), -89.9)
+    LON_E <- rep(lon_e, times = ny + 1L)
+    LAT_E <- rep(lat_e, each  = nx + 1L)
+    lon_rng <- range(lon, na.rm = TRUE)
+    lat_rng <- range(lat, na.rm = TRUE)
+  }
 
   # Project grid cell corners
-  LON_E <- rep(lon_e, times = ny + 1L)
-  LAT_E <- rep(lat_e, each  = nx + 1L)
   pe <- nc_project(LON_E, LAT_E, proj = proj, lon0 = lon0, lat0 = lat0)
   lon0 <- pe$lon0
   lat0 <- pe$lat0
@@ -1027,9 +1131,9 @@ nc_xsection <- function(x,
   lat_lim <- NULL
   if (is_polar) {
     lat_bound <- if (lat0 >= 89) {
-      max(min(lat, na.rm = TRUE), 0)
+      max(lat_rng[1L], 0)
     } else {
-      min(max(lat, na.rm = TRUE), 0)
+      min(lat_rng[2L], 0)
     }
     lat_lim <- if (lat0 >= 89) c(lat_bound, 90) else c(-90, lat_bound)
     phi_b <- lat_bound * pi / 180
@@ -1095,14 +1199,30 @@ nc_xsection <- function(x,
   }
 
   if (isTRUE(contour) && !isTRUE(x$is_vector)) {
-    clines <- grDevices::contourLines(lon, lat, z, levels = lc$levels)
     c_col <- if (isTRUE(filled)) "gray25" else if (!is.null(col) && length(col) == 1L) col else "black"
     c_lwd <- if (isTRUE(filled)) 0.6 else 1.0
-    for (cl in clines) {
-      pc <- .project_map_lines(list(x = cl$x, y = cl$y),
-                               proj = pe$proj, lon0 = lon0, lat0 = lat0)
-      if (any(!is.na(pc$x)) && any(!is.na(pc$y))) {
-        graphics::lines(pc$x, pc$y, col = c_col, lwd = c_lwd)
+    if (has_2d) {
+      clines <- grDevices::contourLines(seq_len(nx), seq_len(ny), z, levels = lc$levels)
+      lon_obj <- list(x = seq_len(nx), y = seq_len(ny), z = x$lon2d)
+      lat_obj <- list(x = seq_len(nx), y = seq_len(ny), z = x$lat2d)
+      for (cl in clines) {
+        pts <- cbind(cl$x, cl$y)
+        cl_lon <- fields::interp.surface(lon_obj, pts)
+        cl_lat <- fields::interp.surface(lat_obj, pts)
+        pc <- .project_map_lines(list(x = cl_lon, y = cl_lat),
+                                 proj = pe$proj, lon0 = lon0, lat0 = lat0)
+        if (any(!is.na(pc$x)) && any(!is.na(pc$y))) {
+          graphics::lines(pc$x, pc$y, col = c_col, lwd = c_lwd)
+        }
+      }
+    } else {
+      clines <- grDevices::contourLines(lon, lat, z, levels = lc$levels)
+      for (cl in clines) {
+        pc <- .project_map_lines(list(x = cl$x, y = cl$y),
+                                 proj = pe$proj, lon0 = lon0, lat0 = lat0)
+        if (any(!is.na(pc$x)) && any(!is.na(pc$y))) {
+          graphics::lines(pc$x, pc$y, col = c_col, lwd = c_lwd)
+        }
       }
     }
   }
@@ -1110,7 +1230,7 @@ nc_xsection <- function(x,
   .draw_graticule(pe$proj, lon0 = lon0, lat0 = lat0, lat_lim = lat_lim)
 
   if (!isFALSE(map) && !is.null(map)) {
-    .overlay_world_map(range(lon), range(lat), map = map, proj = pe$proj,
+    .overlay_world_map(lon_rng, lat_rng, map = map, proj = pe$proj,
                        lon0 = lon0, lat0 = lat0, lat_lim = lat_lim)
   }
 
@@ -1120,7 +1240,8 @@ nc_xsection <- function(x,
                             lon0 = lon0, lat0 = lat0,
                             skip = skip, uvref = uvref, length = length,
                             ref_legend = TRUE, ref_units = uv_u,
-                            x_right = xlim[2L], y_bottom = ylim[1L])
+                            x_right = xlim[2L], y_bottom = ylim[1L],
+                            lon2d = x$lon2d, lat2d = x$lat2d)
   }
 
   if (isTRUE(filled)) {
@@ -1156,26 +1277,42 @@ nc_xsection <- function(x,
                                     skip = 1L, uvref = NA, length = 0.05,
                                     col = "black", ref_legend = FALSE,
                                     ref_units = "", x_right = NULL,
-                                    y_bottom = NULL, ...) {
+                                    y_bottom = NULL, lon2d = NULL,
+                                    lat2d = NULL, ...) {
   skip <- max(1L, as.integer(skip)[1L])
-  iy <- seq.int(1L, length(lat), by = skip)
-  # Exclude exact poles where zonal tangent direction is singular
-  iy <- iy[abs(lat[iy]) <= 89.5]
-  if (length(iy) == 0L) return(invisible(NA_real_))
+  if (!is.null(lon2d) && !is.null(lat2d)) {
+    ix_s <- seq.int(1L, nrow(lon2d), by = skip)
+    iy_s <- seq.int(1L, ncol(lon2d), by = skip)
+    LON <- as.vector(lon2d[ix_s, iy_s, drop = FALSE])
+    LAT <- as.vector(lat2d[ix_s, iy_s, drop = FALSE])
+    u_s <- as.vector(u[ix_s, iy_s, drop = FALSE])
+    v_s <- as.vector(v[ix_s, iy_s, drop = FALSE])
+    ok_lat <- !is.na(LAT) & abs(LAT) <= 89.5
+    LON <- LON[ok_lat]
+    LAT <- LAT[ok_lat]
+    u_s <- u_s[ok_lat]
+    v_s <- v_s[ok_lat]
+    if (length(LON) == 0L) return(invisible(NA_real_))
+  } else {
+    iy <- seq.int(1L, length(lat), by = skip)
+    # Exclude exact poles where zonal tangent direction is singular
+    iy <- iy[abs(lat[iy]) <= 89.5]
+    if (length(iy) == 0L) return(invisible(NA_real_))
 
-  # Latitude-adaptive longitude thinning so arrows do not crowd near the poles
-  LON <- numeric(0)
-  LAT <- numeric(0)
-  u_s <- numeric(0)
-  v_s <- numeric(0)
-  for (j in iy) {
-    cos_j <- max(cos(lat[j] * pi / 180), 0.08)
-    step_lon <- max(skip, as.integer(round(skip / cos_j)))
-    ix_j <- seq.int(1L, length(lon), by = step_lon)
-    LON <- c(LON, lon[ix_j])
-    LAT <- c(LAT, rep(lat[j], length(ix_j)))
-    u_s <- c(u_s, u[ix_j, j])
-    v_s <- c(v_s, v[ix_j, j])
+    # Latitude-adaptive longitude thinning so arrows do not crowd near the poles
+    LON <- numeric(0)
+    LAT <- numeric(0)
+    u_s <- numeric(0)
+    v_s <- numeric(0)
+    for (j in iy) {
+      cos_j <- max(cos(lat[j] * pi / 180), 0.08)
+      step_lon <- max(skip, as.integer(round(skip / cos_j)))
+      ix_j <- seq.int(1L, length(lon), by = step_lon)
+      LON <- c(LON, lon[ix_j])
+      LAT <- c(LAT, rep(lat[j], length(ix_j)))
+      u_s <- c(u_s, u[ix_j, j])
+      v_s <- c(v_s, v[ix_j, j])
+    }
   }
 
   p0 <- nc_project(LON, LAT, proj = proj, lon0 = lon0, lat0 = lat0)

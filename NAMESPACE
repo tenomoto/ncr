@@ -48,7 +48,10 @@ importFrom(RNetCDF,
   var.inq.nc,
   var.put.nc
 )
-importFrom(fields,image.plot)
+importFrom(fields,
+  image.plot,
+  interp.surface
+)
 importFrom(grDevices,
   adjustcolor,
   contourLines,

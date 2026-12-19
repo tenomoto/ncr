@@ -109,6 +109,18 @@ print.ncr <- function(x, ...) {
   st <- nc_get()
   map_str <- if (is.list(st$map)) "<custom>" else paste(as.character(st$map), collapse = "+")
   col_str <- if (is.function(st$col)) "<fn>" else if (is.null(st$col)) "default" else paste(as.character(st$col), collapse = "+")
+  if (!is.null(x$meta$aux_coords)) {
+    gm_names <- names(x$meta$grid_mappings)
+    proj_lbl <- if (length(gm_names) > 0L) {
+      x$meta$grid_mappings[[1L]]$grid_mapping_name
+    } else if (!is.null(x$meta$gatts$projection)) {
+      as.character(x$meta$gatts$projection)[1L]
+    } else {
+      "curvilinear"
+    }
+    cat(sprintf("  Grid:       projected (%s), 2D coords (%s, %s)\n",
+                proj_lbl, x$meta$aux_coords$lon_name, x$meta$aux_coords$lat_name))
+  }
   cat(sprintf("  State:      lon=%s, lat=%s, lev=%s, time=%s, proj=%s, map=%s, col=%s\n",
               .fmt_state_val(st$lon),
               .fmt_state_val(st$lat),
@@ -276,18 +288,102 @@ print.ncr_meta <- function(x, ...) {
 
     axis_role <- .detect_axis(dname, units, axis_att, std_name, positive)
     time_posix <- if (axis_role == "time") .decode_time(vals, units) else NULL
+    un_low <- tolower(if (is.null(units)) "" else as.character(units)[1L])
+    sn_low <- tolower(if (is.null(std_name)) "" else as.character(std_name)[1L])
+    is_proj_coord <- sn_low %in% c("projection_x_coordinate", "projection_y_coordinate") ||
+      (axis_role %in% c("lon", "lat") &&
+         un_low %in% c("m", "km", "meter", "meters", "kilometre", "kilometres", "kilometer", "kilometers"))
 
     dims[[dname]] <- list(
-      id         = dinq$id,
-      name       = dname,
-      length     = dinq$length,
-      unlim      = isTRUE(dinq$unlim),
-      vals       = vals,
-      units      = if (is.null(units)) "" else as.character(units)[1L],
-      long_name  = if (is.null(long_nm)) dname else as.character(long_nm)[1L],
-      positive   = if (is.null(positive)) "" else as.character(positive)[1L],
-      axis       = axis_role,
-      time_posix = time_posix
+      id            = dinq$id,
+      name          = dname,
+      length        = dinq$length,
+      unlim         = isTRUE(dinq$unlim),
+      vals          = vals,
+      units         = if (is.null(units)) "" else as.character(units)[1L],
+      long_name     = if (is.null(long_nm)) dname else as.character(long_nm)[1L],
+      standard_name = if (is.null(std_name)) "" else as.character(std_name)[1L],
+      positive      = if (is.null(positive)) "" else as.character(positive)[1L],
+      axis          = axis_role,
+      is_proj_coord = is_proj_coord,
+      time_posix    = time_posix
+    )
+  }
+
+  # Detect CF grid_mapping variables and 2D auxiliary lon/lat coordinate variables
+  grid_mappings <- list()
+  aux_lon_info <- NULL
+  aux_lat_info <- NULL
+  skip_vars <- character(0)
+
+  for (v in seq_len(finq$nvars)) {
+    vinq <- all_var_info[[v]]
+    vname <- vinq$name
+    gm_name_att <- .safe_att_get(nc, vname, "grid_mapping_name")
+    if (!is.null(gm_name_att)) {
+      gm_attrs <- list()
+      if (vinq$natts > 0L) {
+        for (ai in seq.int(0L, vinq$natts - 1L)) {
+          ainq <- tryCatch(RNetCDF::att.inq.nc(nc, vname, ai), error = function(e) NULL)
+          if (!is.null(ainq)) {
+            gm_attrs[[ainq$name]] <- .safe_att_get(nc, vname, ainq$name)
+          }
+        }
+      }
+      grid_mappings[[vname]] <- gm_attrs
+      skip_vars <- c(skip_vars, vname)
+      next
+    }
+
+    if (vinq$ndims == 2L) {
+      un_raw <- .safe_att_get(nc, vname, "units")
+      sn_raw <- .safe_att_get(nc, vname, "standard_name")
+      un <- tolower(if (is.null(un_raw)) "" else as.character(un_raw)[1L])
+      sn <- tolower(if (is.null(sn_raw)) "" else as.character(sn_raw)[1L])
+      vn <- tolower(vname)
+      dnames_v <- dim_names_by_id[vinq$dimids + 1L]
+      if (sn %in% c("longitude", "grid_longitude") ||
+          grepl("degree.*(east|_e|e$)", un) ||
+          vn %in% c("lon", "longitude", "lons", "nav_lon")) {
+        aux_lon_info <- list(name = vname, dimnames = dnames_v)
+        skip_vars <- c(skip_vars, vname)
+      } else if (sn %in% c("latitude", "grid_latitude") ||
+                 grepl("degree.*(north|_n|n$)", un) ||
+                 vn %in% c("lat", "latitude", "lats", "nav_lat")) {
+        aux_lat_info <- list(name = vname, dimnames = dnames_v)
+        skip_vars <- c(skip_vars, vname)
+      }
+    }
+  }
+
+  aux_coords <- NULL
+  if (!is.null(aux_lon_info) && !is.null(aux_lat_info) &&
+      setequal(aux_lon_info$dimnames, aux_lat_info$dimnames)) {
+    dn_pair <- aux_lon_info$dimnames
+    ax_pair <- vapply(dn_pair, function(dn) dims[[dn]]$axis, character(1))
+    # Canonicalize to (x_dim, y_dim) order where x_dim has axis "lon" (or first dim)
+    if (ax_pair[1L] == "lat" && ax_pair[2L] == "lon") {
+      x_dname <- dn_pair[2L]
+      y_dname <- dn_pair[1L]
+    } else {
+      x_dname <- dn_pair[1L]
+      y_dname <- dn_pair[2L]
+    }
+    lon_mat <- RNetCDF::var.get.nc(nc, aux_lon_info$name, collapse = FALSE, unpack = TRUE)
+    if (!identical(aux_lon_info$dimnames, c(x_dname, y_dname))) {
+      lon_mat <- t(lon_mat)
+    }
+    lat_mat <- RNetCDF::var.get.nc(nc, aux_lat_info$name, collapse = FALSE, unpack = TRUE)
+    if (!identical(aux_lat_info$dimnames, c(x_dname, y_dname))) {
+      lat_mat <- t(lat_mat)
+    }
+    aux_coords <- list(
+      lon      = lon_mat,
+      lat      = lat_mat,
+      x_dim    = x_dname,
+      y_dim    = y_dname,
+      lon_name = aux_lon_info$name,
+      lat_name = aux_lat_info$name
     )
   }
 
@@ -298,6 +394,7 @@ print.ncr_meta <- function(x, ...) {
   for (v in seq_len(finq$nvars)) {
     vinq <- all_var_info[[v]]
     vname <- vinq$name
+    if (vname %in% skip_vars) next
     if (vname %in% coord_names && vinq$ndims <= 1L) next
     dids <- vinq$dimids
     dnames <- if (length(dids) > 0L && !all(is.na(dids))) {
@@ -306,9 +403,11 @@ print.ncr_meta <- function(x, ...) {
       character(0)
     }
     axes <- vapply(dnames, function(dn) dims[[dn]]$axis, character(1))
-    units   <- .safe_att_get(nc, vname, "units")
-    long_nm <- .safe_att_get(nc, vname, "long_name")
-    std_nm  <- .safe_att_get(nc, vname, "standard_name")
+    units    <- .safe_att_get(nc, vname, "units")
+    long_nm  <- .safe_att_get(nc, vname, "long_name")
+    std_nm   <- .safe_att_get(nc, vname, "standard_name")
+    gm_att   <- .safe_att_get(nc, vname, "grid_mapping")
+    coords_a <- .safe_att_get(nc, vname, "coordinates")
 
     vars[[vname]] <- list(
       id            = vinq$id,
@@ -320,7 +419,9 @@ print.ncr_meta <- function(x, ...) {
       axes          = unname(axes),
       units         = if (is.null(units)) "" else as.character(units)[1L],
       long_name     = if (is.null(long_nm)) vname else as.character(long_nm)[1L],
-      standard_name = if (is.null(std_nm)) "" else as.character(std_nm)[1L]
+      standard_name = if (is.null(std_nm)) "" else as.character(std_nm)[1L],
+      grid_mapping  = if (is.null(gm_att)) "" else as.character(gm_att)[1L],
+      coordinates   = if (is.null(coords_a)) "" else as.character(coords_a)[1L]
     )
   }
 
@@ -334,11 +435,13 @@ print.ncr_meta <- function(x, ...) {
 
   structure(
     list(
-      path     = path,
-      dims     = dims,
-      vars     = vars,
-      gatts    = gatts,
-      axis_map = axis_map
+      path          = path,
+      dims          = dims,
+      vars          = vars,
+      gatts         = gatts,
+      axis_map      = axis_map,
+      grid_mappings = grid_mappings,
+      aux_coords    = aux_coords
     ),
     class = "ncr_meta"
   )

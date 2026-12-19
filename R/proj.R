@@ -248,3 +248,208 @@ nc_project <- function(lon, lat, proj = "lonlat", lon0 = NULL, lat0 = NULL) {
     graphics::lines(cos(ang), sin(ang), col = "gray40", lwd = 1)
   }
 }
+
+# Map geographic (lon_pt, lat_pt) points to native (x_grid, y_grid) coordinates
+# using vectorized bilinear interpolation + Newton-Raphson on (lon2d, lat2d).
+.lonlat_to_xy_grid <- function(lon_pt, lat_pt, x_grid, y_grid, lon2d, lat2d) {
+  n <- length(lon_pt)
+  if (n == 0L) return(list(x = numeric(0), y = numeric(0)))
+
+  lon_rng <- range(lon2d, na.rm = TRUE)
+  lat_rng <- range(lat2d, na.rm = TRUE)
+  if (lon_rng[1L] >= 0) {
+    lon_pt <- ifelse(!is.na(lon_pt) & lon_pt < 0, lon_pt + 360, lon_pt)
+  } else if (lon_rng[2L] <= 180) {
+    lon_pt <- ifelse(!is.na(lon_pt) & lon_pt > 180, lon_pt - 360, lon_pt)
+  }
+
+  xr <- range(x_grid, na.rm = TRUE)
+  yr <- range(y_grid, na.rm = TRUE)
+  dx_step <- max(abs(diff(x_grid))) * 0.25
+  dy_step <- max(abs(diff(y_grid))) * 0.25
+  margin_deg <- 2.0
+
+  valid <- !is.na(lon_pt) & !is.na(lat_pt) &
+    lon_pt >= (lon_rng[1L] - margin_deg) & lon_pt <= (lon_rng[2L] + margin_deg) &
+    lat_pt >= (lat_rng[1L] - margin_deg) & lat_pt <= (lat_rng[2L] + margin_deg)
+
+  px <- rep(NA_real_, n)
+  py <- rep(NA_real_, n)
+  idx <- which(valid)
+  if (length(idx) == 0L) return(list(x = px, y = py))
+
+  lon_t <- lon_pt[idx]
+  lat_t <- lat_pt[idx]
+  lon_obj <- list(x = x_grid, y = y_grid, z = lon2d)
+  lat_obj <- list(x = x_grid, y = y_grid, z = lat2d)
+
+  # Initialize at domain center
+  xk <- rep(mean(xr), length(idx))
+  yk <- rep(mean(yr), length(idx))
+
+  for (iter in 1:6) {
+    loc <- cbind(xk, yk)
+    f_lon <- fields::interp.surface(lon_obj, loc)
+    f_lat <- fields::interp.surface(lat_obj, loc)
+
+    # Finite-difference Jacobian, clamped inside grid
+    xp <- pmin(xk + dx_step, xr[2L])
+    xm <- pmax(xk - dx_step, xr[1L])
+    yp <- pmin(yk + dy_step, yr[2L])
+    ym <- pmax(yk - dy_step, yr[1L])
+
+    dlon_dx <- (fields::interp.surface(lon_obj, cbind(xp, yk)) -
+                  fields::interp.surface(lon_obj, cbind(xm, yk))) / pmax(xp - xm, 1e-12)
+    dlon_dy <- (fields::interp.surface(lon_obj, cbind(xk, yp)) -
+                  fields::interp.surface(lon_obj, cbind(xk, ym))) / pmax(yp - ym, 1e-12)
+    dlat_dx <- (fields::interp.surface(lat_obj, cbind(xp, yk)) -
+                  fields::interp.surface(lat_obj, cbind(xm, yk))) / pmax(xp - xm, 1e-12)
+    dlat_dy <- (fields::interp.surface(lat_obj, cbind(xk, yp)) -
+                  fields::interp.surface(lat_obj, cbind(xk, ym))) / pmax(yp - ym, 1e-12)
+
+    det <- dlon_dx * dlat_dy - dlon_dy * dlat_dx
+    ok <- !is.na(f_lon) & !is.na(f_lat) & !is.na(det) & (abs(det) > 1e-18)
+    if (!any(ok)) break
+
+    r_lon <- lon_t[ok] - f_lon[ok]
+    r_lat <- lat_t[ok] - f_lat[ok]
+    dx_upd <- ( dlat_dy[ok] * r_lon - dlon_dy[ok] * r_lat) / det[ok]
+    dy_upd <- (-dlat_dx[ok] * r_lon + dlon_dx[ok] * r_lat) / det[ok]
+
+    xk[ok] <- pmin(pmax(xk[ok] + dx_upd, xr[1L]), xr[2L])
+    yk[ok] <- pmin(pmax(yk[ok] + dy_upd, yr[1L]), yr[2L])
+  }
+
+  # Verify convergence and discard points outside grid boundary
+  f_lon <- fields::interp.surface(lon_obj, cbind(xk, yk))
+  f_lat <- fields::interp.surface(lat_obj, cbind(xk, yk))
+  err <- sqrt(((f_lon - lon_t) * cos(lat_t * pi / 180))^2 + (f_lat - lat_t)^2)
+  tol <- max(abs(diff(lon_rng)) / nrow(lon2d), abs(diff(lat_rng)) / ncol(lat2d), 0.1) * 0.75
+  keep <- !is.na(err) & (err <= tol)
+  px[idx[keep]] <- xk[keep]
+  py[idx[keep]] <- yk[keep]
+
+  # Break jumps across disjoint segments
+  if (n >= 2L && any(!is.na(px))) {
+    dx <- abs(diff(px))
+    dy <- abs(diff(py))
+    thresh_x <- diff(xr) * 0.25
+    thresh_y <- diff(yr) * 0.25
+    jumps <- which((!is.na(dx) & dx > thresh_x) | (!is.na(dy) & dy > thresh_y))
+    if (length(jumps) > 0L) {
+      px[jumps + 1L] <- NA_real_
+      py[jumps + 1L] <- NA_real_
+    }
+  }
+  list(x = px, y = py)
+}
+
+# Rotate earth-relative (u = eastward, v = northward) into native (x, y) grid directions
+.rotate_uv_to_grid <- function(x_grid, y_grid, lon2d, lat2d, u, v) {
+  nx <- length(x_grid)
+  ny <- length(y_grid)
+  if (nx < 2L || ny < 2L) return(list(u = u, v = v))
+
+  dlon_dx <- matrix(0, nx, ny)
+  dlat_dx <- matrix(0, nx, ny)
+  dlon_dy <- matrix(0, nx, ny)
+  dlat_dy <- matrix(0, nx, ny)
+
+  if (nx >= 3L) {
+    dx_c <- x_grid[3:nx] - x_grid[1:(nx - 2L)]
+    dlon_dx[2:(nx - 1L), ] <- sweep(lon2d[3:nx, , drop = FALSE] - lon2d[1:(nx - 2L), , drop = FALSE], 1L, dx_c, "/")
+    dlat_dx[2:(nx - 1L), ] <- sweep(lat2d[3:nx, , drop = FALSE] - lat2d[1:(nx - 2L), , drop = FALSE], 1L, dx_c, "/")
+  }
+  dlon_dx[1L, ]  <- (lon2d[2L, ] - lon2d[1L, ]) / (x_grid[2L] - x_grid[1L])
+  dlat_dx[1L, ]  <- (lat2d[2L, ] - lat2d[1L, ]) / (x_grid[2L] - x_grid[1L])
+  dlon_dx[nx, ]  <- (lon2d[nx, ] - lon2d[nx - 1L, ]) / (x_grid[nx] - x_grid[nx - 1L])
+  dlat_dx[nx, ]  <- (lat2d[nx, ] - lat2d[nx - 1L, ]) / (x_grid[nx] - x_grid[nx - 1L])
+
+  if (ny >= 3L) {
+    dy_c <- y_grid[3:ny] - y_grid[1:(ny - 2L)]
+    dlon_dy[, 2:(ny - 1L)] <- sweep(lon2d[, 3:ny, drop = FALSE] - lon2d[, 1:(ny - 2L), drop = FALSE], 2L, dy_c, "/")
+    dlat_dy[, 2:(ny - 1L)] <- sweep(lat2d[, 3:ny, drop = FALSE] - lat2d[, 1:(ny - 2L), drop = FALSE], 2L, dy_c, "/")
+  }
+  dlon_dy[, 1L]  <- (lon2d[, 2L] - lon2d[, 1L]) / (y_grid[2L] - y_grid[1L])
+  dlat_dy[, 1L]  <- (lat2d[, 2L] - lat2d[, 1L]) / (y_grid[2L] - y_grid[1L])
+  dlon_dy[, ny]  <- (lon2d[, ny] - lon2d[, ny - 1L]) / (y_grid[ny] - y_grid[ny - 1L])
+  dlat_dy[, ny]  <- (lat2d[, ny] - lat2d[, ny - 1L]) / (y_grid[ny] - y_grid[ny - 1L])
+
+  # Inverse of d(lon, lat)/d(x, y) gives eastward & northward tangent vectors in (x, y)
+  det <- dlon_dx * dlat_dy - dlon_dy * dlat_dx
+  det[abs(det) < 1e-18] <- NA_real_
+  cos_lat <- pmax(cos(lat2d * pi / 180), 0.05)
+
+  # Eastward unit tangent in (x, y): proportional to (dlat_dy, -dlat_dx) / cos_lat
+  ex_x <-  dlat_dy / det / cos_lat
+  ex_y <- -dlat_dx / det / cos_lat
+  e_n  <- sqrt(ex_x^2 + ex_y^2)
+  ex_x <- ex_x / e_n
+  ex_y <- ex_y / e_n
+
+  # Northward unit tangent in (x, y): proportional to (-dlon_dy, dlon_dx)
+  ny_x <- -dlon_dy / det
+  ny_y <-  dlon_dx / det
+  n_n  <- sqrt(ny_x^2 + ny_y^2)
+  ny_x <- ny_x / n_n
+  ny_y <- ny_y / n_n
+
+  u_rot <- u * ex_x + v * ny_x
+  v_rot <- u * ex_y + v * ny_y
+  bad <- is.na(u_rot) | is.na(v_rot)
+  u_rot[bad] <- u[bad]
+  v_rot[bad] <- v[bad]
+  list(u = u_rot, v = v_rot)
+}
+
+.draw_projected_grid_graticule <- function(x_grid, y_grid, lon2d, lat2d,
+                                           col = "gray65", lty = 3) {
+  lon_rng <- range(lon2d, na.rm = TRUE)
+  lat_rng <- range(lat2d, na.rm = TRUE)
+  lon_ticks <- .pretty_deg_ticks(lon_rng, "lon", target_n = 5L)
+  lat_ticks <- .pretty_deg_ticks(lat_rng, "lat", target_n = 5L)
+
+  lat_fine <- seq(lat_rng[1L], lat_rng[2L], length.out = 80L)
+  for (ln in lon_ticks) {
+    p <- .lonlat_to_xy_grid(rep(ln, length(lat_fine)), lat_fine,
+                            x_grid, y_grid, lon2d, lat2d)
+    graphics::lines(p$x, p$y, col = col, lty = lty, lwd = 0.6)
+  }
+
+  lon_fine <- seq(lon_rng[1L], lon_rng[2L], length.out = 80L)
+  for (lt in lat_ticks) {
+    p <- .lonlat_to_xy_grid(lon_fine, rep(lt, length(lon_fine)),
+                            x_grid, y_grid, lon2d, lat2d)
+    graphics::lines(p$x, p$y, col = col, lty = lty, lwd = 0.6)
+  }
+}
+
+.corners_2d <- function(mat) {
+  nx <- nrow(mat)
+  ny <- ncol(mat)
+  out <- matrix(0, nrow = nx + 1L, ncol = ny + 1L)
+  if (nx == 1L && ny == 1L) {
+    out[, ] <- mat[1L, 1L]
+    return(out)
+  }
+  # Interior corners: average of 4 surrounding cell centers
+  if (nx > 1L && ny > 1L) {
+    out[2:nx, 2:ny] <- 0.25 * (
+      mat[1:(nx - 1L), 1:(ny - 1L)] + mat[2:nx, 1:(ny - 1L)] +
+        mat[1:(nx - 1L), 2:ny] + mat[2:nx, 2:ny]
+    )
+    out[1L, 2:ny]     <- 0.5 * (mat[1L, 1:(ny - 1L)] + mat[1L, 2:ny]) -
+      0.5 * (out[2L, 2:ny] - 0.5 * (mat[1L, 1:(ny - 1L)] + mat[1L, 2:ny]))
+    out[nx + 1L, 2:ny] <- 0.5 * (mat[nx, 1:(ny - 1L)] + mat[nx, 2:ny]) +
+      0.5 * (0.5 * (mat[nx, 1:(ny - 1L)] + mat[nx, 2:ny]) - out[nx, 2:ny])
+    out[2:nx, 1L]     <- 0.5 * (mat[1:(nx - 1L), 1L] + mat[2:nx, 1L]) -
+      0.5 * (out[2:nx, 2L] - 0.5 * (mat[1:(nx - 1L), 1L] + mat[2:nx, 1L]))
+    out[2:nx, ny + 1L] <- 0.5 * (mat[1:(nx - 1L), ny] + mat[2:nx, ny]) +
+      0.5 * (0.5 * (mat[1:(nx - 1L), ny] + mat[2:nx, ny]) - out[2:nx, ny])
+  }
+  out[1L, 1L]         <- mat[1L, 1L] - 0.5 * (mat[min(2L, nx), min(2L, ny)] - mat[1L, 1L])
+  out[nx + 1L, 1L]    <- mat[nx, 1L] - 0.5 * (mat[max(1L, nx - 1L), min(2L, ny)] - mat[nx, 1L])
+  out[1L, ny + 1L]    <- mat[1L, ny] - 0.5 * (mat[min(2L, nx), max(1L, ny - 1L)] - mat[1L, ny])
+  out[nx + 1L, ny + 1L] <- mat[nx, ny] - 0.5 * (mat[max(1L, nx - 1L), max(1L, ny - 1L)] - mat[nx, ny])
+  out
+}

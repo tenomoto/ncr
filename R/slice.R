@@ -157,6 +157,10 @@ nc_slice <- function(x,
   if (name %in% names(x$meta$vars)) {
     return(nc_slice(x, var = name))
   }
+  if (!is.null(x$meta$aux_coords)) {
+    if (identical(name, x$meta$aux_coords$lon_name)) return(x$meta$aux_coords$lon)
+    if (identical(name, x$meta$aux_coords$lat_name)) return(x$meta$aux_coords$lat)
+  }
   if (name %in% names(x$meta$dims)) {
     d <- x$meta$dims[[name]]
     return(if (d$axis == "time" && !is.null(d$time_posix)) d$time_posix else d$vals)
@@ -439,6 +443,7 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
     su$u_var <- var[1L]
     su$v_var <- var[2L]
     su$uv_units <- su$units
+    su$uv_earth_rel <- .is_earth_relative_uv(x$meta$vars[[var[1L]]], x$meta$vars[[var[2L]]])
     su$long_name <- sprintf("Vector (%s, %s)", var[1L], var[2L])
     su$is_vector <- TRUE
     su$has_uv    <- TRUE
@@ -466,6 +471,7 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
     s$u_var <- uv[1L]
     s$v_var <- uv[2L]
     s$uv_units <- su$units
+    s$uv_earth_rel <- .is_earth_relative_uv(x$meta$vars[[uv[1L]]], x$meta$vars[[uv[2L]]])
     s$has_uv <- TRUE
   }
   s$source <- list(nc = x, var = var[1L], uv = uv,
@@ -505,34 +511,61 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
   idx_list <- vector("list", ndims)
   dim_slices <- vector("list", ndims)
 
+  aux <- x$meta$aux_coords
+  has_aux <- !is.null(aux) &&
+    (aux$x_dim %in% vmeta$dimnames) && (aux$y_dim %in% vmeta$dimnames) &&
+    (isTRUE(x$meta$dims[[aux$x_dim]]$is_proj_coord) ||
+     isTRUE(x$meta$dims[[aux$y_dim]]$is_proj_coord))
+
+  aux_ix <- NULL
+  if (has_aux) {
+    spec_x <- if (aux$x_dim %in% names(dots)) dots[[aux$x_dim]] else req$lon
+    spec_y <- if (aux$y_dim %in% names(dots)) dots[[aux$y_dim]] else req$lat
+    use_aux_x <- is.numeric(spec_x) && !inherits(spec_x, "AsIs")
+    use_aux_y <- is.numeric(spec_y) && !inherits(spec_y, "AsIs")
+    if (use_aux_x || use_aux_y) {
+      aux_ix <- .resolve_aux_lonlat_indices(
+        aux$lon, aux$lat,
+        lon_spec = if (use_aux_x) spec_x else NULL,
+        lat_spec = if (use_aux_y) spec_y else NULL
+      )
+    }
+  }
+
   for (i in seq_len(ndims)) {
     dname <- vmeta$dimnames[i]
     dmeta <- x$meta$dims[[dname]]
     axis  <- dmeta$axis
 
-    # Priority: exact dim name in `...`, then canonical axis in (lon, lat, lev, time)
-    spec <- if (dname %in% names(dots)) {
-      dots[[dname]]
-    } else if (axis %in% names(req)) {
-      req[[axis]]
+    if (!is.null(aux_ix) && identical(dname, aux$x_dim) && !is.null(aux_ix$ix)) {
+      idx <- aux_ix$ix
+    } else if (!is.null(aux_ix) && identical(dname, aux$y_dim) && !is.null(aux_ix$iy)) {
+      idx <- aux_ix$iy
     } else {
-      I(1L)
+      # Priority: exact dim name in `...`, then canonical axis in (lon, lat, lev, time)
+      spec <- if (dname %in% names(dots)) {
+        dots[[dname]]
+      } else if (axis %in% names(req)) {
+        req[[axis]]
+      } else {
+        I(1L)
+      }
+      idx <- .resolve_dim_indices(dmeta, spec)
     }
-
-    idx <- .resolve_dim_indices(dmeta, spec)
     idx_list[[i]] <- idx
 
     sub_vals <- dmeta$vals[idx]
     sub_time <- if (!is.null(dmeta$time_posix)) dmeta$time_posix[idx] else NULL
     dim_slices[[i]] <- list(
-      name       = dname,
-      axis       = axis,
-      units      = dmeta$units,
-      long_name  = dmeta$long_name,
-      positive   = dmeta$positive,
-      vals       = sub_vals,
-      time_posix = sub_time,
-      indices    = idx
+      name          = dname,
+      axis          = axis,
+      units         = dmeta$units,
+      long_name     = dmeta$long_name,
+      positive      = dmeta$positive,
+      is_proj_coord = isTRUE(dmeta$is_proj_coord),
+      vals          = sub_vals,
+      time_posix    = sub_time,
+      indices       = idx
     )
   }
 
@@ -637,6 +670,36 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
   x_dim <- active_dims[[1L]]
   y_dim <- if (length(active_dims) >= 2L) active_dims[[2L]] else NULL
 
+  lon2d <- NULL
+  lat2d <- NULL
+  is_projected <- FALSE
+  if (plot_type == "lonlat" && !is.null(aux) &&
+      identical(x_dim$name, aux$x_dim) && identical(y_dim$name, aux$y_dim)) {
+    lon2d <- aux$lon[x_dim$indices, y_dim$indices, drop = FALSE]
+    lat2d <- aux$lat[x_dim$indices, y_dim$indices, drop = FALSE]
+    if (isTRUE(x_dim$reversed)) {
+      ord_x <- rev(seq_len(nrow(lon2d)))
+      lon2d <- lon2d[ord_x, , drop = FALSE]
+      lat2d <- lat2d[ord_x, , drop = FALSE]
+    }
+    if (isTRUE(y_dim$reversed)) {
+      ord_y <- rev(seq_len(ncol(lon2d)))
+      lon2d <- lon2d[, ord_y, drop = FALSE]
+      lat2d <- lat2d[, ord_y, drop = FALSE]
+    }
+    is_projected <- isTRUE(x_dim$is_proj_coord) || isTRUE(y_dim$is_proj_coord) ||
+      !is.null(x$meta$grid_mappings) && length(x$meta$grid_mappings) > 0L
+  }
+
+  gm <- NULL
+  if (nzchar(vmeta$grid_mapping) && !is.null(x$meta$grid_mappings[[vmeta$grid_mapping]])) {
+    gm <- x$meta$grid_mappings[[vmeta$grid_mapping]]
+  } else if (length(x$meta$grid_mappings) > 0L) {
+    gm <- x$meta$grid_mappings[[1L]]
+  } else if (!is.null(x$meta$gatts$projection)) {
+    gm <- list(grid_mapping_name = as.character(x$meta$gatts$projection)[1L])
+  }
+
   fixed_coords <- list()
   for (d in fixed_dims) {
     val <- if (d$axis == "time" && !is.null(d$time_posix)) d$time_posix[1L] else d$vals[1L]
@@ -656,6 +719,10 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
       y            = if (!is.null(y_dim)) y_dim$vals else NULL,
       x_dim        = x_dim,
       y_dim        = y_dim,
+      lon2d        = lon2d,
+      lat2d        = lat2d,
+      is_projected = is_projected,
+      grid_mapping = gm,
       active_dims  = active_dims,
       fixed_dims   = fixed_dims,
       fixed_coords = fixed_coords,
@@ -668,6 +735,68 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
     ),
     class = "ncr_slice"
   )
+}
+
+.is_earth_relative_uv <- function(u_meta, v_meta) {
+  sn_u <- tolower(if (is.null(u_meta$standard_name)) "" else u_meta$standard_name)
+  ln_u <- tolower(if (is.null(u_meta$long_name)) "" else u_meta$long_name)
+  if (grepl("x_wind|grid_eastward", sn_u) || grepl("grid", ln_u)) return(FALSE)
+  TRUE
+}
+
+.resolve_aux_lonlat_indices <- function(lon2d, lat2d, lon_spec = NULL, lat_spec = NULL) {
+  nx <- nrow(lon2d)
+  ny <- ncol(lon2d)
+
+  # Align longitude convention (0..360 vs -180..180)
+  if (!is.null(lon_spec)) {
+    cmin <- min(lon2d, na.rm = TRUE)
+    cmax <- max(lon2d, na.rm = TRUE)
+    if (cmin >= 0 && any(lon_spec < 0)) {
+      lon_spec <- ifelse(lon_spec < 0, lon_spec + 360, lon_spec)
+    } else if (cmax <= 180 && any(lon_spec > 180)) {
+      lon_spec <- ifelse(lon_spec > 180, lon_spec - 360, lon_spec)
+    }
+  }
+
+  # Single point (lon, lat) -> nearest (ix, iy)
+  if (!is.null(lon_spec) && length(lon_spec) == 1L &&
+      !is.null(lat_spec) && length(lat_spec) == 1L) {
+    cos_lat <- cos(lat_spec * pi / 180)
+    d2 <- ((lon2d - lon_spec) * cos_lat)^2 + (lat2d - lat_spec)^2
+    rc <- which(d2 == min(d2, na.rm = TRUE), arr.ind = TRUE)[1L, ]
+    return(list(ix = as.integer(rc[1L]), iy = as.integer(rc[2L])))
+  }
+
+  ix_scalar <- NULL
+  iy_scalar <- NULL
+  mask <- matrix(TRUE, nrow = nx, ncol = ny)
+  if (!is.null(lon_spec)) {
+    if (length(lon_spec) == 1L) {
+      dlon <- abs(lon2d - lon_spec)
+      ix_scalar <- as.integer(which.min(apply(dlon, 1L, min, na.rm = TRUE)))
+    } else {
+      r_lon <- range(lon_spec, na.rm = TRUE)
+      mask <- mask & (lon2d >= r_lon[1L] & lon2d <= r_lon[2L])
+    }
+  }
+  if (!is.null(lat_spec)) {
+    if (length(lat_spec) == 1L) {
+      dlat <- abs(lat2d - lat_spec)
+      iy_scalar <- as.integer(which.min(apply(dlat, 2L, min, na.rm = TRUE)))
+    } else {
+      r_lat <- range(lat_spec, na.rm = TRUE)
+      mask <- mask & (lat2d >= r_lat[1L] & lat2d <= r_lat[2L])
+    }
+  }
+
+  hits <- which(mask, arr.ind = TRUE)
+  if (nrow(hits) == 0L) {
+    stop("Requested (lon, lat) bounds do not intersect the regional domain.", call. = FALSE)
+  }
+  ix <- if (!is.null(ix_scalar)) ix_scalar else if (!is.null(lon_spec)) seq.int(min(hits[, 1L]), max(hits[, 1L])) else NULL
+  iy <- if (!is.null(iy_scalar)) iy_scalar else if (!is.null(lat_spec)) seq.int(min(hits[, 2L]), max(hits[, 2L])) else NULL
+  list(ix = ix, iy = iy)
 }
 
 .resolve_dim_indices <- function(dmeta, spec) {
