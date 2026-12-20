@@ -20,11 +20,15 @@ knitr::opts_chunk$set(
 
 `ncr` is a lightweight, GrADS- and NCL-inspired S3 wrapper around `RNetCDF`,
 `fields`, and `maps` for rapid exploratory analysis and visualization of NetCDF
-files in base R graphics.
+(including regional curvilinear grids) and binary GrADS (`.ctl`) files in base R
+graphics.
 
-In this tutorial we explore a real atmospheric analysis sample from **JRA-3Q**
-(Japanese Reanalysis for Three Quarters of a Century) valid at **00:00 UTC on
-1 December 1969**, bundled with the package in `inst/extdata/jra3q_1969120100.nc`.
+In this tutorial we explore two real bundled datasets:
+1. **JRA-3Q** (Japanese Reanalysis for Three Quarters of a Century) atmospheric
+   analysis valid at **00:00 UTC on 1 December 1969** (`inst/extdata/jra3q_1969120100.nc`,
+   NetCDF).
+2. **NOAA ERSST v5** monthly Tropical Pacific sea surface temperature for the
+   **1997–1998 El Niño** (`inst/extdata/ersst_v5_1997_1998.ctl`, binary GrADS).
 
 ## Opening and Inspecting a NetCDF File
 
@@ -192,18 +196,33 @@ plot(nc["T_p", lon = 140, lat = 35, lev = NULL] - 273.15,
 nc_close(nc)
 ```
 
-## Hovmoeller Diagrams
+## GrADS Datasets & Hovmöller Diagrams
 
-Because the JRA-3Q sample contains a single synoptic time (`1969-12-01 00:00 UTC`),
-we demonstrate `nc_hovmoeller()` using the multi-timestep synthetic 4D dataset
-from `nc_example()`:
+`nc_open()` transparently opens binary GrADS datasets via their `.ctl` control
+file (supporting both `little_endian` and `big_endian`, `byteswapped`,
+`sequential`, `yrev`, `zrev`, and `template` options) and returns the exact same
+`"ncr"` interface. Here we open the bundled **NOAA ERSST v5** Tropical Pacific
+monthly SST dataset (`1997-01` to `1998-12`, Public Domain) to plot the peak
+December 1997 El Niño anomaly and an equatorial Hovmöller diagram (with time
+running downward from top to bottom by default):
+
+```{r grads-open}
+ersst_ctl <- system.file("extdata", "ersst_v5_1997_1998.ctl", package = "ncr")
+ersst <- nc_open(ersst_ctl)
+print(ersst)
+```
+
+```{r grads-map}
+plot(ersst, "ssta", time = "1997-12-01",
+     levels = seq(-5, 5, by = 0.5),
+     main = "December 1997 El Nino SST Anomaly [degC]",
+     sub = "NOAA ERSST v5 (GrADS binary)")
+```
 
 ```{r hovmoeller}
-demo_file <- nc_example()
-demo_nc <- nc_open(demo_file)
+nc_hovmoeller(ersst, "ssta", lat = 0,
+              levels = seq(-5, 5, by = 0.5),
+              main = "Equatorial Pacific SST Anomaly (1997-1998 El Nino) [degC]")
 
-nc_hovmoeller(demo_nc, "temp", lat = 0, lev = 500)
-
-nc_close(demo_nc)
-unlink(demo_file)
+nc_close(ersst)
 ```

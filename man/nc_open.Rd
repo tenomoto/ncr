@@ -8,7 +8,7 @@
 \alias{print.ncr}
 \alias{summary.ncr}
 \alias{print.ncr_meta}
-\title{Open, Close, and Inspect a NetCDF Dataset}
+\title{Open, Close, and Inspect a NetCDF or GrADS Dataset}
 \usage{
 nc_open(path, write = FALSE)
 
@@ -25,9 +25,11 @@ nc_meta(x)
 \method{print}{ncr_meta}(x, ...)
 }
 \arguments{
-\item{path}{Path to a NetCDF file (for `nc_open()`).}
+\item{path}{Path to a NetCDF file or a GrADS `.ctl` control file (for
+`nc_open()`).}
 
-\item{write}{Logical; if `TRUE`, opens the file for writing (default `FALSE`).}
+\item{write}{Logical; if `TRUE`, opens a NetCDF file for writing (default
+`FALSE`; not supported for GrADS datasets).}
 
 \item{x}{An `"ncr"` object returned by `nc_open()`.}
 
@@ -41,10 +43,11 @@ nc_meta(x)
 * `nc_meta()` returns an S3 object of class `"ncr_meta"`.
 }
 \description{
-`nc_open()` opens a NetCDF dataset using `RNetCDF` and returns an S3 object
-of class `"ncr"` containing parsed dimension coordinates, CF metadata, and
-decoded timestamps. `nc_close()` closes the underlying NetCDF handle, and
-`nc_meta()` returns a structured metadata summary of class `"ncr_meta"`.
+`nc_open()` opens a NetCDF dataset (via `RNetCDF`) or a binary GrADS dataset
+(via its `.ctl` control file) transparently and returns an S3 object of class
+`"ncr"` containing parsed dimension coordinates, metadata, and decoded
+timestamps. `nc_close()` closes the underlying file handle, and `nc_meta()`
+returns a structured metadata summary of class `"ncr_meta"`.
 }
 \examples{
 f <- nc_example()

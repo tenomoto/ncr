@@ -1,13 +1,13 @@
-# ncr: Interactive Exploratory Visualization of NetCDF in Base R
+# ncr: Interactive Exploratory Visualization of NetCDF & GrADS in Base R
 
-`ncr` is a lightweight, GrADS- and NCL-inspired S3 wrapper around `RNetCDF`, `fields`, and `maps` for rapid exploratory slicing and visualization of NetCDF datasets in base R graphics.
+`ncr` is a lightweight, GrADS- and NCL-inspired S3 wrapper around `RNetCDF`, `fields`, and `maps` for rapid exploratory slicing and visualization of NetCDF (including regional curvilinear grids) and binary GrADS (`.ctl`, little- and big-endian) datasets in base R graphics.
 
 ## Requirements
 
 - **R** with base graphics (`graphics`, `grDevices`, `stats`, `utils`)
 - **Required packages**:
-  - `RNetCDF` — NetCDF file I/O and CF time decoding
-  - `fields` — Colorbars (`image.plot(legend.only = TRUE)`)
+  - `RNetCDF` — NetCDF file I/O and CF time decoding (binary GrADS files are read natively in base R)
+  - `fields` — Colorbars (`image.plot(legend.only = TRUE)`) and curvilinear interpolation
   - `maps` — World coastlines overlay
 - **Optional packages**:
   - `mapdata` — High-resolution and regional coastlines (`map = "hires"`, `map = "japan"`, etc.)
@@ -53,7 +53,7 @@ nc_close(nc)
 
 ## Documentation
 
-See the Quarto documentation ([`docs/index.qmd`](docs/index.qmd) / [`docs/index.html`](docs/index.html)) for the full **Overview**, **Tutorial** (2D maps, projections, vertical cross-sections, 1D profiles, and Hovmöller diagrams), and **API Reference**, or open the package vignette with `vignette("ncr")`.
+See the Quarto documentation ([`docs/index.qmd`](docs/index.qmd) / [`docs/index.html`](docs/index.html)) for the full **Overview**, **Tutorial** (NetCDF & GrADS datasets, 2D maps, projections, vertical cross-sections, 1D profiles, and real-data El Niño Hovmöller diagrams), and **API Reference**, or open the package vignette with `vignette("ncr")`.
 
 ## License
 

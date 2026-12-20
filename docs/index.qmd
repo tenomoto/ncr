@@ -1,0 +1,323 @@
+---
+title: "ncr: Interactive Exploratory Visualization of NetCDF & GrADS in Base R"
+subtitle: "Overview, Tutorial, and API Reference (v0.9.0)"
+author: "Takeshi Enomoto"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+    fig-format: png
+    fig-dpi: 140
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7.5,
+  fig.height = 4.6
+)
+```
+
+# Overview
+
+`ncr` is a lightweight, GrADS- and NCL-inspired S3 wrapper around `RNetCDF`, `fields`, and `maps` for rapid exploratory slicing and visualization of NetCDF (including regional curvilinear grids) and binary GrADS (`.ctl`) datasets in base R graphics.
+
+## Key Capabilities
+
+- **Transparent NetCDF & GrADS I/O**: `nc_open()` automatically detects NetCDF files (regular or CF-projected regional curvilinear grids with 2D `lon`/`lat`) and binary GrADS `.ctl` datasets (both `little_endian` and `big_endian`, `byteswapped`, `sequential`, `yrev`, `zrev`, and `template`) and exposes the same `"ncr"` interface with random-access slab reading.
+- **GrADS-like Stateful & Ad-Hoc Slicing**: Set persistent region/level/time defaults with `nc_set()` or override dimensions per call using `[`, `$`, or `nc_slice()` with physical coordinates (`lon = 100:180`, `lev = 500`, `time = "2026-01-02"`), coordinate pairs, or 1-based integer indices (`i`, `j`, `k`, `t`).
+- **Lazy Expressions & Arithmetic**: Slicing and standard R arithmetic/math (`+`, `-`, `*`, `/`, `^`, `sqrt()`, `abs()`, etc.) build lazy `"ncr_slice"` expressions that read only the minimal slab needed when evaluated or plotted.
+- **Automatic Meteorological Plot Layouts**:
+  - **2D Horizontal Maps (`lon`–`lat`)**: Filled contours, line contours, degree-formatted ticks, coastlines, colorbars, and self-scaling vector overlays (`nc_vector()`, `drawvec()`).
+  - **Map Projections**: Built-in pure-R projections (`"orthographic"`, `"npstere"`, `"spstere"`, `"stereographic"`, `"robinson"`, `"mollweide"`, `"mercator"`, `"lambert"`) with graticules, coastlines, and projected vectors.
+  - **Vertical Cross-Sections (`lon`–`lev`, `lat`–`lev`)**: Log-pressure or linear-pressure left axis paired with standard-atmosphere height (`km`) on the right axis via `nc_xsection()`.
+  - **Hovmöller Diagrams (`lon`–`time`, `lat`–`time`)**: Formatted `POSIXct` time axes via `nc_hovmoeller()`, with time running top-to-bottom by default when on the y-axis following meteorological convention.
+  - **1D Profiles & Time Series**: Vertical soundings and time series automatically detected from 1D slices.
+
+## Requirements & Installation
+
+- **Required R packages**: `RNetCDF`, `fields`, `maps` (plus base R packages `graphics`, `grDevices`, `stats`, `utils`).
+- **Optional R packages**: `mapdata` (high-resolution and regional coastlines such as `map = "hires"` or `map = "japan"`), `knitr`, and `rmarkdown`.
+
+```r
+# Install from a local source checkout
+install.packages(".", repos = NULL, type = "source")
+
+# Or from GitHub with pak
+# install.packages("pak")
+pak::pak("tenomoto/ncr")
+```
+
+---
+
+# Tutorial
+
+In this tutorial we explore two real datasets bundled with `ncr`:
+
+1. **JRA-3Q** (Japanese Reanalysis for Three Quarters of a Century) atmospheric analysis valid at **00:00 UTC on 1 December 1969** (`inst/extdata/jra3q_1969120100.nc`, NetCDF).
+2. **NOAA ERSST v5** Tropical Pacific monthly sea surface temperature from **January 1997 to December 1998** (`inst/extdata/ersst_v5_1997_1998.ctl`, binary GrADS, Public Domain) covering the 1997–1998 El Niño and 1998 La Niña transition.
+
+## Opening and Inspecting a NetCDF File
+
+```{r}
+#| label: open-jra
+library(ncr)
+
+jra_file <- system.file("extdata", "jra3q_1969120100.nc", package = "ncr")
+nc <- nc_open(jra_file)
+print(nc)
+```
+
+Use `nc_meta()` (or `summary(nc)`) to inspect coordinate ranges, units, and global attributes:
+
+```{r}
+#| label: meta-jra
+nc_meta(nc)
+```
+
+## Quick 2D Horizontal Maps
+
+Calling `plot(nc, "T_p", lev = 850)` renders a filled contour map with natural degree tick intervals, world coastlines, and a colorbar:
+
+```{r}
+#| label: fig-quick-map
+#| fig-cap: "Global 850 hPa air temperature from JRA-3Q (1969-12-01 00:00 UTC)."
+plot(nc, "T_p", lev = 850)
+```
+
+For line contours without color shading, call `contour()`:
+
+```{r}
+#| label: fig-contour-only
+#| fig-cap: "500 hPa geopotential height rendered as line contours."
+contour(nc, "z_p", lev = 500, filled = FALSE)
+```
+
+## Lazy Arithmetic, Derived Fields, and Color Palettes
+
+`"ncr_slice"` objects support standard R arithmetic and math while staying lazy until realized or plotted. Color palettes can be any HCL palette name from `grDevices::hcl.pals()`, prefixed with `"-"` to reverse (e.g., `"-RdYlBu"`), a color vector, or a palette function:
+
+```{r}
+#| label: fig-jet-stream
+#| fig-cap: "300 hPa wind speed computed lazily from zonal and meridional wind components."
+wspd <- sqrt(nc$u_p^2 + nc$v_p^2)
+plot(wspd, lev = 300, col = "YlGnBu",
+     main = "300 hPa Wind Speed [m/s]",
+     sub = "JRA-3Q 1969-12-01 00:00 UTC")
+```
+
+## Stateful Slicing and Layered Synoptic Charts
+
+Like GrADS `set lon ...`, `nc_set()` stores persistent slicing and plotting defaults. Because `ncr` preserves base R's user coordinate system (`par("usr")`), you can layer shaded fields, contours (`add = TRUE`), and self-scaling wind vectors (`nc_vector(..., add = TRUE)`) onto the same map:
+
+```{r}
+#| label: fig-synoptic-layered
+#| fig-cap: "Layered synoptic map over East Asia and the North Pacific: 850 hPa temperature (shaded), 500 hPa geopotential height (contours), and 850 hPa wind vectors."
+nc_set(lon = 80:200, lat = 10:70)
+
+plot(nc["T_p", lev = 850] - 273.15,
+     contour = FALSE,
+     main = "850 hPa Temp [deg C], 500 hPa Z [m], and 850 hPa Wind",
+     sub = "JRA-3Q 1969-12-01 00:00 UTC")
+contour(nc, "z_p", lev = 500, add = TRUE, col = "navy", lwd = 1.3)
+nc_vector(nc["u_p", lev = 850], nc["v_p", lev = 850],
+          skip = 4, col = "gray15", add = TRUE)
+
+nc_reset()
+```
+
+You can also slice by 1-based integer indices using `i` (lon), `j` (lat), `k` (lev), and `t` (time)—for example `nc["T_p", k = 2]` or `nc_set(k = 3)`.
+
+## Map Projections
+
+`ncr` provides pure-R map projections via `proj` (with optional `lon0` and `lat0`), supporting filled contours, contour lines, coastlines, graticules, and projected wind vectors:
+
+```{r}
+#| label: fig-projections
+#| layout-ncol: 2
+#| fig-width: 5.8
+#| fig-height: 5.2
+#| fig-cap:
+#|   - "North Polar stereographic 500 hPa geopotential height and wind vectors."
+#|   - "Orthographic 850 hPa temperature centered on East Asia (135°E, 35°N)."
+plot(nc, "z_p", lev = 500, proj = "npstere",
+     uv = c("u_p", "v_p"), skip = 8)
+
+plot(nc, "T_p", lev = 850, proj = "orthographic",
+     lon0 = 135, lat0 = 35)
+```
+
+## Vertical Cross-Sections
+
+Setting `lev = NULL` or calling `nc_xsection()` slices across all vertical levels and draws a dual-axis pressure–height cross-section (**Pressure [hPa]** on the left, standard-atmosphere **Height [km]** on the right):
+
+```{r}
+#| label: fig-xsection
+#| fig-cap: "Meridional vertical cross-section of zonal wind along 140°E with logarithmic pressure (left) and standard-atmosphere height (right)."
+nc_xsection(nc, "u_p", lon = 140, zlog = TRUE)
+```
+
+## 1D Vertical Profiles
+
+Fixing both longitude and latitude while leaving `lev = NULL` automatically produces a 1D vertical sounding:
+
+```{r}
+#| label: fig-profile
+#| fig-cap: "Vertical temperature profile at 140°E, 35°N."
+plot(nc["T_p", lon = 140, lat = 35, lev = NULL] - 273.15,
+     xlab = "Temperature [deg C]")
+```
+
+```{r}
+#| label: close-jra
+#| include: false
+nc_close(nc)
+```
+
+## GrADS Datasets & Real-Data Hovmöller Diagrams
+
+`nc_open()` transparently detects GrADS `.ctl` control files and reads binary records on demand via random-access `seek()`/`readBin()` (supporting both little- and big-endian files, `sequential` Fortran records, `yrev`/`zrev`, and `template` multi-file series) with the exact same `"ncr"` API as NetCDF.
+
+Here we open the bundled **NOAA ERSST v5** Tropical Pacific monthly SST dataset (`1997-01` to `1998-12`, containing `sst` and 1991–2020 anomaly `ssta` with `UNDEF` land masking):
+
+```{r}
+#| label: open-ersst
+ersst_ctl <- system.file("extdata", "ersst_v5_1997_1998.ctl", package = "ncr")
+ersst <- nc_open(ersst_ctl)
+print(ersst)
+```
+
+First, plot the peak **December 1997 El Niño** SST anomaly across the Tropical Pacific (note the clean land masking decoded from GrADS `UNDEF`):
+
+```{r}
+#| label: fig-ersst-map
+#| fig-cap: "December 1997 El Niño sea surface temperature anomaly (relative to 1991–2020 climatology) read directly from the bundled NOAA ERSST v5 GrADS binary dataset."
+plot(ersst, "ssta", time = "1997-12-01",
+     levels = seq(-5, 5, by = 0.5),
+     main = "December 1997 SST Anomaly [degC]",
+     sub = "NOAA ERSST v5 (GrADS binary)")
+```
+
+Now plot the equatorial Pacific **Hovmöller diagram** along `lat = 0`. Following traditional meteorological convention, when time is on the y-axis (`time_axis = "y"`, default), **time runs downward from top to bottom** (`time_rev = NULL` defaults to `TRUE` on the y-axis and `FALSE` on the x-axis), clearly tracing the eastward development of the 1997–1998 El Niño warm tongue and the abrupt mid-1998 La Niña cooling:
+
+```{r}
+#| label: fig-hovmoeller
+#| fig-cap: "Equatorial Pacific SST anomaly Hovmöller diagram (Jan 1997 – Dec 1998) from NOAA ERSST v5 GrADS data, with time running downward (top to bottom) by default."
+nc_hovmoeller(ersst, "ssta", lat = 0,
+              levels = seq(-5, 5, by = 0.5),
+              main = "Equatorial Pacific SST Anomaly (1997-1998) [degC]",
+              sub = "NOAA ERSST v5 (lat = 0)")
+
+nc_close(ersst)
+```
+
+Pass `time_rev = FALSE` to plot time increasing upward on the y-axis, or `time_axis = "x"` to place time along the horizontal axis (left to right by default).
+
+---
+
+# Reference
+
+## Dataset I/O & Inspection
+
+| Function | Signature | Description |
+|---|---|---|
+| `nc_open()` | `nc_open(path, write = FALSE)` | Opens a NetCDF file (via `RNetCDF`, including regional curvilinear grids) or a binary GrADS `.ctl` dataset transparently, detects canonical axes (`lon`, `lat`, `lev`, `time`), decodes timestamps, and returns an `"ncr"` object. |
+| `nc_close()` | `nc_close(x)` | Closes the underlying NetCDF or GrADS file handle. |
+| `nc_meta()` | `nc_meta(x)` | Returns the structured `"ncr_meta"` object containing dimensions, variables, and global attributes. |
+| `names()` | `names(x)` | Lists data variable names in an `"ncr"` object. |
+| `print()` / `summary()` | `print(x)`, `summary(x)` | Compact overview (`print`) or full metadata summary (`summary`). |
+| `nc_example()` | `nc_example(file = NULL, format = c("netcdf", "grads"), endian = c("little", "big"))` | Creates a synthetic 4D (`lon`, `lat`, `lev`, `time`) atmospheric dataset (`temp`, `u`, `v`, `slp`) in NetCDF or binary GrADS (little- or big-endian) format for examples and testing. |
+
+### Binary GrADS Support
+
+- **Supported `.ctl` keywords**: `DSET` (including `^` relative paths), `TITLE`, `UNDEF`, `XDEF` / `YDEF` / `ZDEF` (`LINEAR` and multi-line `LEVELS`), `TDEF` (`LINEAR` with `mn`, `hr`, `dy`, `mo`, `yr` steps), `VARS` / `ENDVARS` (2D `levs = 0` and 3D `levs >= 1`, including partial-level variables and `[units]` suffixes in descriptions), `FILEHEADER`, `XYHEADER`, `THEADER`.
+- **Supported `OPTIONS`**: `little_endian`, `big_endian`, `byteswapped`, `cray_32bit_ieee`, `sequential` (4-byte Fortran record markers), `yrev`, `zrev`, `template` (`%y4`, `%y2`, `%m2`, `%m1`, `%mc`, `%d2`, `%d1`, `%h2`, `%h1`, `%n2`), `365_day_calendar`, `360_day_calendar`, `pascals`.
+- **Excluded**: Non-binary `DTYPE` descriptors (e.g., `grib`, `grib2`, `bufr`, `station`) and `PDEF` pre-projected grids raise an informative error.
+
+## Global State Management
+
+| Function | Signature | Description |
+|---|---|---|
+| `nc_set()` | `nc_set(lon, lat, lev, time, i, j, k, t, proj, lon0, lat0, map, col)` | Updates global slicing and plotting defaults (unspecified arguments remain unchanged). |
+| `nc_get()` | `nc_get()` | Returns a named list of current global defaults. |
+| `nc_reset()` | `nc_reset()` | Restores all global defaults to their initial values. |
+
+### Default Global State Values
+
+| Key | Default | Meaning |
+|---|---|---|
+| `lon`, `lat` | `NULL` | Full spatial extent |
+| `lev` | `I(1L)` | First vertical level index |
+| `time` | `1L` | First time step index |
+| `proj` | `"lonlat"` | Unprojected cylindrical lon/lat map |
+| `lon0`, `lat0` | `NULL` | Automatic projection center from data domain |
+| `map` | `TRUE` | World coastlines (`maps::map("world")`) |
+| `col` | `"RdYlBu"` | Default HCL palette (`"-RdYlBu"` reverses) |
+
+## Slicing & Slice Arithmetic
+
+| Function / Method | Usage | Description |
+|---|---|---|
+| `nc_slice()` | `nc_slice(x, var = NULL, lon, lat, lev, time, i, j, k, t, uv = NULL, drop = TRUE, ...)` | Creates a lazy `"ncr_slice"` for a scalar (`"temp"`), vector (`c("u", "v")`), or scalar + vector (`c("temp", "u", "v")`). |
+| `[.ncr` | `nc["temp", lev = 500, lon = 100:180]` | Shorthand for `nc_slice()`. |
+| `$.ncr` | `nc$temp`, `nc$lon`, `nc$time` | Returns a lazy `"ncr_slice"` for data variables, or coordinate values (`POSIXct` for decoded time) for dimensions. |
+| `Ops` / `Math` / `Summary` | `nc$temp - 273.15`, `sqrt(nc$u^2 + nc$v^2)`, `range(s)` | Elementwise arithmetic, math, and summary operations on `"ncr_slice"` objects while preserving coordinates and metadata. |
+
+### Dimension Selector Syntax
+
+- `NULL` or `NA`: full extent of the dimension.
+- Single coordinate value (e.g., `lev = 500`, `lat = 35`, `time = "2026-01-02 00:00:00"`): nearest grid point (integer `1..N` selects index for `time`).
+- Length-2 range `c(min, max)` or sequence `min:max`: closed coordinate interval `[min, max]` (with automatic longitude wrap between `0..360` and `-180..180`).
+- `I(indices)` or integer index arguments `i`, `j`, `k`, `t`: explicit 1-based grid indices (e.g., `k = 2`, `i = 1:18`).
+
+## Plotting & Visualization
+
+| Function / Method | Key Arguments | Description |
+|---|---|---|
+| `plot.ncr()` / `plot.ncr_slice()` | `var`, `uv`, `filled`, `contour`, `map`, `proj`, `lon0`, `lat0`, `nlevels`, `levels`, `col`, `zlog`, `time_axis`, `time_rev`, `skip`, `uvref`, `length`, `add`, `main`, `sub`, `xlab`, `ylab` | Auto-dispatches 2D maps, projected maps, Hovmöller diagrams, vertical cross-sections, and 1D profiles/time series. |
+| `contour.ncr()` / `contour.ncr_slice()` | `filled = FALSE`, `contour = !filled`, `add = FALSE`, ... | Line-contour wrapper around `plot.ncr_slice()`. |
+| `nc_hovmoeller()` | `time = NULL`, `time_axis = "y"`, `time_rev = NULL`, `filled = TRUE`, `contour = TRUE`, ... | Slices along time (defaults to equator `lat = 0` if neither `lon` nor `lat` is fixed) and plots a Hovmöller diagram. When `time_rev = NULL`, reverses time on the y-axis (top-to-bottom) and keeps x-axis time left-to-right. |
+| `nc_xsection()` | `lev = NULL`, `zlog = TRUE`, `filled = TRUE`, `contour = TRUE`, ... | Slices along vertical levels (defaults to median longitude if neither `lon` nor `lat` is fixed) and draws dual pressure/height axes. |
+| `nc_vector()` | `x`, `y`, `lon`, `lat`, `lev`, `time`, `i`, `j`, `k`, `t`, `length`, `uvref`, `skip`, `col`, `map`, `proj`, `ref_legend`, `ref_units`, `add` | High-level vector field plot or overlay (`add = TRUE`) accepting `"ncr"` or `"ncr_slice"` inputs. |
+| `points.ncr_slice()` | `skip`, `uvref`, `length`, `col`, `proj`, `lon0`, `lat0` | Overlays arrows from a vector `"ncr_slice"` onto the active plot. |
+| `drawvec()` | `x`, `y`, `u`, `v`, `length`, `uvref`, `skip`, `col`, `ref_legend`, `ref_units` | Low-level self-scaling vector arrow primitive for raw numeric coordinates and matrices. |
+
+### Map Overlay (`map`) Options
+
+- `TRUE`: coarse world coastlines (`maps::map("world")`).
+- `FALSE`: no coastline overlay.
+- `"hires"` or `"worldHires"`: high-resolution world coastlines (requires `mapdata`).
+- `"japan"`, `"china"`, `"rivers"`, `"world2"`, `"usa"`, `"state"`: named `maps`/`mapdata` databases.
+- `list(x, y)`: custom polyline coordinates in degrees.
+
+## Projections & Vertical Coordinate Helpers
+
+| Function | Signature | Description |
+|---|---|---|
+| `nc_project()` | `nc_project(lon, lat, proj = "lonlat", lon0 = NULL, lat0 = NULL)` | Pure-R geographic coordinate projection returning `list(x, y, proj, lon0, lat0)`. |
+| `pres2alt()` | `pres2alt(p, p0 = 1013.25, H = 7.2)` | Converts pressure (`hPa`) to approximate log-pressure scale height (`km`): $-H \ln(p / p_0)$. |
+| `alt2pres()` | `alt2pres(z, p0 = 1013.25, H = 7.2)` | Converts height (`km`) to pressure (`hPa`): $p_0 \exp(-z / H)$. |
+
+### Supported Projections (`proj`)
+
+| Name (Aliases) | Description |
+|---|---|
+| `"lonlat"` (`"eqc"`, `"cylindrical"`, `"equirectangular"`) | Unprojected longitude/latitude |
+| `"mercator"` | Mercator cylindrical projection |
+| `"robinson"` | Robinson pseudocylindrical global projection |
+| `"mollweide"` | Mollweide equal-area pseudocylindrical projection |
+| `"orthographic"` (`"ortho"`) | Orthographic globe view centered at `(lon0, lat0)` |
+| `"stereographic"` (`"stere"`) | General azimuthal stereographic projection |
+| `"npstere"` / `"spstere"` | North (`lat0 = 90`) / South (`lat0 = -90`) Polar stereographic |
+| `"lambert"` (`"lcc"`) | Lambert Conformal Conic projection |

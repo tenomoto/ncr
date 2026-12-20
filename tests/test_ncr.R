@@ -255,7 +255,136 @@ stopifnot(file.exists(pdf_reg) && file.info(pdf_reg)$size > 0)
 nc_close(nc_reg)
 unlink(c(f_reg, pdf_reg))
 
-# 7. Close handle cleanly
+# 7. Binary GrADS support (both endians, sequential, yrev/zrev, template, and real NOAA ERSST v5)
+f_gl <- nc_example(format = "grads", endian = "little")
+f_gb <- nc_example(format = "grads", endian = "big")
+gl <- nc_open(f_gl)
+gb <- nc_open(f_gb)
+stopifnot(inherits(gl, "ncr"), inherits(gb, "ncr"))
+stopifnot(identical(gl$env$backend, "grads"), identical(gb$env$backend, "grads"))
+stopifnot(identical(names(gl), c("temp", "u", "v", "slp")))
+print(gl)
+summary(gl)
+
+# Exact agreement across NetCDF, little-endian GrADS, and big-endian GrADS
+stopifnot(max(abs(gl["temp", lev = 500, time = 4]$z - nc["temp", lev = 500, time = 4]$z)) < 1e-4)
+stopifnot(max(abs(gb["temp", lev = 500, time = 4]$z - nc["temp", lev = 500, time = 4]$z)) < 1e-4)
+stopifnot(max(abs(gl["slp", time = 7]$z - nc["slp", time = 7]$z)) < 1e-4)
+stopifnot(max(abs(gb["slp", time = 7]$z - nc["slp", time = 7]$z)) < 1e-4)
+stopifnot(max(abs(gb["u", lon = 140, lev = NULL, time = 3]$z - nc["u", lon = 140, lev = NULL, time = 3]$z)) < 1e-4)
+stopifnot(max(abs(gb["temp", lat = 0, lev = 500, time = NULL]$z - nc["temp", lat = 0, lev = 500, time = NULL]$z)) < 1e-4)
+
+# GrADS OPTIONS big_endian sequential yrev zrev + UNDEF masking
+tmp_dir <- tempfile("ncr_grads_opts_")
+dir.create(tmp_dir)
+grd_seq <- file.path(tmp_dir, "seq_test.grd")
+ctl_seq <- file.path(tmp_dir, "seq_test.ctl")
+nx_g <- 6L; ny_g <- 4L; nz_g <- 3L; nt_g <- 2L
+a_true <- array(seq_len(nx_g * ny_g * nz_g * nt_g), dim = c(nx_g, ny_g, nz_g, nt_g))
+a_true[2L, 3L, 1L, 1L] <- NA_real_
+undef_g <- -999.0
+con_s <- file(grd_seq, open = "wb")
+rec_nbytes <- as.integer(nx_g * ny_g * 4L)
+for (ti in seq_len(nt_g)) {
+  # zrev: write levels in reversed order (nz_g .. 1)
+  for (ki in rev(seq_len(nz_g))) {
+    mat <- a_true[, , ki, ti]
+    # yrev: write rows in reversed order (ny_g .. 1)
+    mat_rev <- mat[, rev(seq_len(ny_g)), drop = FALSE]
+    v_out <- as.vector(mat_rev)
+    v_out[is.na(v_out)] <- undef_g
+    writeBin(rec_nbytes, con_s, size = 4L, endian = "big")
+    writeBin(v_out, con_s, size = 4L, endian = "big")
+    writeBin(rec_nbytes, con_s, size = 4L, endian = "big")
+  }
+}
+close(con_s)
+writeLines(c(
+  "DSET ^seq_test.grd",
+  "TITLE Sequential Big-Endian yrev zrev Test",
+  "OPTIONS big_endian sequential yrev zrev",
+  "UNDEF -999.0",
+  "XDEF 6 LINEAR 120 5",
+  "YDEF 4 LINEAR 20 5",
+  "ZDEF 3 LEVELS 1000 500 200",
+  "TDEF 2 LINEAR 00Z01JAN2026 1dy",
+  "VARS 1",
+  "val 3 99 Test Field [K]",
+  "ENDVARS"
+), ctl_seq)
+gs <- nc_open(ctl_seq)
+s_gs <- gs["val", lev = 1000, time = 1]$z
+stopifnot(is.na(s_gs[2L, 3L]))
+stopifnot(max(abs(s_gs - a_true[, , 1L, 1L]), na.rm = TRUE) < 1e-4)
+s_gs2 <- gs["val", lev = 200, time = 2]$z
+stopifnot(max(abs(s_gs2 - a_true[, , 3L, 2L])) < 1e-4)
+nc_close(gs)
+
+# GrADS OPTIONS template (multi-file %y4%m2%d2)
+for (d_i in 1:2) {
+  fp <- file.path(tmp_dir, sprintf("tmpl_2026010%d.grd", d_i))
+  con_t <- file(fp, open = "wb")
+  writeBin(rep(as.numeric(d_i * 10), nx_g * ny_g), con_t, size = 4L, endian = "little")
+  close(con_t)
+}
+ctl_tmpl <- file.path(tmp_dir, "tmpl.ctl")
+writeLines(c(
+  "DSET ^tmpl_%y4%m2%d2.grd",
+  "OPTIONS little_endian template",
+  "UNDEF -9.99e+33",
+  "XDEF 6 LINEAR 120 5",
+  "YDEF 4 LINEAR 20 5",
+  "ZDEF 1 LINEAR 1 1",
+  "TDEF 2 LINEAR 00Z01JAN2026 1dy",
+  "VARS 1",
+  "v 0 99 Template Var [1]",
+  "ENDVARS"
+), ctl_tmpl)
+gt <- nc_open(ctl_tmpl)
+stopifnot(all(gt["v", time = 1]$z == 10), all(gt["v", time = 2]$z == 20))
+nc_close(gt)
+
+# Non-binary DTYPE must error cleanly
+ctl_grib <- file.path(tmp_dir, "bad_grib.ctl")
+writeLines(c(
+  "DSET ^dummy.grb",
+  "DTYPE grib2",
+  "UNDEF -9.99e+33",
+  "XDEF 6 LINEAR 120 5",
+  "YDEF 4 LINEAR 20 5",
+  "ZDEF 1 LINEAR 1 1",
+  "TDEF 1 LINEAR 00Z01JAN2026 1dy",
+  "VARS 1",
+  "v 0 99 Dummy",
+  "ENDVARS"
+), ctl_grib)
+err_grib <- tryCatch({ nc_open(ctl_grib); FALSE }, error = function(e) grepl("DTYPE", conditionMessage(e)))
+stopifnot(isTRUE(err_grib))
+
+# Real bundled NOAA ERSST v5 GrADS sample (1997-1998 Tropical Pacific El Nino)
+ersst_ctl <- system.file("extdata", "ersst_v5_1997_1998.ctl", package = "ncr")
+stopifnot(nzchar(ersst_ctl), file.exists(ersst_ctl))
+ersst <- nc_open(ersst_ctl)
+stopifnot(identical(names(ersst), c("sst", "ssta")), length(ersst$time) == 24L)
+stopifnot(any(is.na(ersst["sst", time = "1997-12-01"]$z)))
+stopifnot(max(ersst["ssta", time = "1997-12-01"]$z, na.rm = TRUE) > 3.5)
+pdf_g <- tempfile(fileext = ".pdf")
+grDevices::pdf(pdf_g, width = 8, height = 5)
+plot(ersst, "ssta", time = "1997-12-01")
+nc_hovmoeller(ersst, "ssta", lat = 0)
+usr_ersst_hov <- graphics::par("usr")
+stopifnot(usr_ersst_hov[3L] > usr_ersst_hov[4L])
+plot(ersst["ssta", lon = 210, lat = 0, time = NULL])
+nc_xsection(gb, "temp", lon = 140)
+grDevices::dev.off()
+stopifnot(file.exists(pdf_g) && file.info(pdf_g)$size > 0)
+nc_close(ersst)
+nc_close(gl)
+nc_close(gb)
+unlink(c(f_gl, sub("\\.ctl$", ".grd", f_gl), f_gb, sub("\\.ctl$", ".grd", f_gb), pdf_g))
+unlink(tmp_dir, recursive = TRUE)
+
+# 8. Close handle cleanly
 nc_close(nc)
 stopifnot(isTRUE(nc$env$closed))
 unlink(c(f, pdf_file))

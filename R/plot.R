@@ -1490,7 +1490,7 @@ nc_xsection <- function(x,
 
 .draw_nice_time_axis <- function(side, t_posix) {
   info <- .time_axis_info(t_posix)
-  graphics::axis.POSIXct(side, at = info$at, format = info$fmt,
+  graphics::axis.POSIXct(side, x = t_posix, at = info$at, format = info$fmt,
                          las = if (side == 2) 1 else 0)
 }
 

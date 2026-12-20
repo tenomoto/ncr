@@ -1,19 +1,34 @@
-#' Create a Synthetic 4D Atmospheric NetCDF Dataset
+#' Create a Synthetic 4D Atmospheric Dataset (NetCDF or GrADS)
 #'
-#' Generates a CF-compliant 4D (`lon`, `lat`, `lev`, `time`) NetCDF file using
-#' `RNetCDF` with realistic synthetic meteorological fields: air temperature
-#' (`temp`), zonal wind (`u`), meridional wind (`v`), and sea-level pressure
-#' (`slp`). Useful for interactive exploration, examples, and tests.
+#' Generates a CF-compliant 4D (`lon`, `lat`, `lev`, `time`) NetCDF file (using
+#' `RNetCDF`) or binary GrADS dataset (`.ctl` + `.grd`) with realistic synthetic
+#' meteorological fields: air temperature (`temp`), zonal wind (`u`), meridional
+#' wind (`v`), and sea-level pressure (`slp`). Useful for interactive
+#' exploration, examples, and tests.
 #'
-#' @param file Destination file path (defaults to a temporary `.nc` file).
-#' @return The file path `file` (invisibly or visibly as a character string).
+#' @param file Destination file path. Defaults to a temporary `.nc` file when
+#'   `format = "netcdf"` or a temporary `.ctl` file when `format = "grads"`.
+#' @param format Output dataset format: `"netcdf"` (default) or `"grads"`.
+#' @param endian Byte order when `format = "grads"`: `"little"` (default) or
+#'   `"big"`.
+#' @return The file path `file` (a `.nc` path for NetCDF or `.ctl` path for
+#'   GrADS).
 #' @examples
 #' f <- nc_example()
 #' nc <- nc_open(f)
 #' print(nc)
 #' nc_close(nc)
 #' @export
-nc_example <- function(file = tempfile(pattern = "ncr_demo_", fileext = ".nc")) {
+nc_example <- function(file = NULL,
+                       format = c("netcdf", "grads"),
+                       endian = c("little", "big")) {
+  format <- match.arg(format)
+  endian <- match.arg(endian)
+  if (is.null(file)) {
+    ext <- if (format == "grads") ".ctl" else ".nc"
+    file <- tempfile(pattern = "ncr_demo_", fileext = ext)
+  }
+
   lon  <- seq(0, 350, by = 10)                       # 36 longitudes (0..350 E)
   lat  <- seq(-80, 80, by = 10)                      # 17 latitudes (-80..80 N)
   lev  <- c(1000, 850, 700, 500, 300, 200, 100)      # 7 pressure levels (hPa)
@@ -23,6 +38,68 @@ nc_example <- function(file = tempfile(pattern = "ncr_demo_", fileext = ".nc")) 
   nlat <- length(lat)
   nlev <- length(lev)
   nt   <- length(time)
+
+  # Populate synthetic 4D and 3D arrays
+  temp <- array(0, dim = c(nlon, nlat, nlev, nt))
+  u    <- array(0, dim = c(nlon, nlat, nlev, nt))
+  v    <- array(0, dim = c(nlon, nlat, nlev, nt))
+  slp  <- array(0, dim = c(nlon, nlat, nt))
+
+  deg2rad <- pi / 180
+  LON <- array(rep(lon, times = nlat), dim = c(nlon, nlat)) * deg2rad
+  LAT <- array(rep(lat, each  = nlon), dim = c(nlon, nlat)) * deg2rad
+
+  for (it in seq_len(nt)) {
+    phase <- (time[it] / 72) * 2 * pi
+    wave  <- sin(4 * LON - phase) * cos(LAT)^2
+    slp[, , it] <- 1013.25 - 12 * sin(2 * LAT)^2 + 10 * wave
+
+    for (k in seq_len(nlev)) {
+      p_frac <- lev[k] / 1000
+      # Temperature decreases with altitude and toward poles, plus eastward wave
+      temp[, , k, it] <- 215 + (85 * cos(LAT) * p_frac^0.286) +
+        6 * sin(3 * LON - phase - (1 - p_frac)) * cos(LAT)
+      # Jet stream peaking near 250 hPa and +/- 35 deg latitude
+      jet_v <- exp(-((lev[k] - 250) / 280)^2)
+      u[, , k, it] <- (15 + 30 * jet_v) * sin(2 * LAT)^2 +
+        8 * cos(4 * LON - phase) * cos(LAT)
+      v[, , k, it] <- 12 * (1 + 0.8 * jet_v) * cos(4 * LON - phase) * cos(LAT)^2
+    }
+  }
+
+  if (format == "grads") {
+    ctl_path <- file
+    grd_path <- sub("\\.ctl$", ".grd", ctl_path, ignore.case = TRUE)
+    if (identical(grd_path, ctl_path)) {
+      grd_path <- paste0(ctl_path, ".grd")
+    }
+    con <- file(grd_path, open = "wb")
+    on.exit(try(close(con), silent = TRUE), add = TRUE)
+    for (it in seq_len(nt)) {
+      for (k in seq_len(nlev)) writeBin(as.vector(temp[, , k, it]), con, size = 4L, endian = endian)
+      for (k in seq_len(nlev)) writeBin(as.vector(u[, , k, it]),    con, size = 4L, endian = endian)
+      for (k in seq_len(nlev)) writeBin(as.vector(v[, , k, it]),    con, size = 4L, endian = endian)
+      writeBin(as.vector(slp[, , it]), con, size = 4L, endian = endian)
+    }
+    ctl_lines <- c(
+      sprintf("DSET ^%s", basename(grd_path)),
+      "TITLE Synthetic 4D Baroclinic Atmosphere Dataset for ncr",
+      sprintf("OPTIONS %s_endian", endian),
+      "UNDEF -9.99e+33",
+      sprintf("XDEF %d LINEAR %.1f %.1f", nlon, lon[1L], lon[2L] - lon[1L]),
+      sprintf("YDEF %d LINEAR %.1f %.1f", nlat, lat[1L], lat[2L] - lat[1L]),
+      paste("ZDEF", nlev, "LEVELS", paste(lev, collapse = " ")),
+      sprintf("TDEF %d LINEAR 00Z01JAN2026 6hr", nt),
+      "VARS 4",
+      sprintf("temp %d 99 Air Temperature [K]", nlev),
+      sprintf("u    %d 99 Zonal Wind [m/s]", nlev),
+      sprintf("v    %d 99 Meridional Wind [m/s]", nlev),
+      "slp  0 99 Sea Level Pressure [hPa]",
+      "ENDVARS"
+    )
+    writeLines(ctl_lines, ctl_path)
+    return(ctl_path)
+  }
 
   nc <- RNetCDF::create.nc(file, format = "classic")
   on.exit(try(RNetCDF::close.nc(nc), silent = TRUE), add = TRUE)
@@ -82,34 +159,6 @@ nc_example <- function(file = tempfile(pattern = "ncr_demo_", fileext = ".nc")) 
   RNetCDF::att.put.nc(nc, "NC_GLOBAL", "title", "NC_CHAR",
                       "Synthetic 4D Baroclinic Atmosphere Dataset for ncr")
   RNetCDF::att.put.nc(nc, "NC_GLOBAL", "Conventions", "NC_CHAR", "CF-1.8")
-
-  # Populate synthetic 4D and 3D arrays
-  temp <- array(0, dim = c(nlon, nlat, nlev, nt))
-  u    <- array(0, dim = c(nlon, nlat, nlev, nt))
-  v    <- array(0, dim = c(nlon, nlat, nlev, nt))
-  slp  <- array(0, dim = c(nlon, nlat, nt))
-
-  deg2rad <- pi / 180
-  LON <- array(rep(lon, times = nlat), dim = c(nlon, nlat)) * deg2rad
-  LAT <- array(rep(lat, each  = nlon), dim = c(nlon, nlat)) * deg2rad
-
-  for (it in seq_len(nt)) {
-    phase <- (time[it] / 72) * 2 * pi
-    wave  <- sin(4 * LON - phase) * cos(LAT)^2
-    slp[, , it] <- 1013.25 - 12 * sin(2 * LAT)^2 + 10 * wave
-
-    for (k in seq_len(nlev)) {
-      p_frac <- lev[k] / 1000
-      # Temperature decreases with altitude and toward poles, plus eastward wave
-      temp[, , k, it] <- 215 + (85 * cos(LAT) * p_frac^0.286) +
-        6 * sin(3 * LON - phase - (1 - p_frac)) * cos(LAT)
-      # Jet stream peaking near 250 hPa and +/- 35 deg latitude
-      jet_v <- exp(-((lev[k] - 250) / 280)^2)
-      u[, , k, it] <- (15 + 30 * jet_v) * sin(2 * LAT)^2 +
-        8 * cos(4 * LON - phase) * cos(LAT)
-      v[, , k, it] <- 12 * (1 + 0.8 * jet_v) * cos(4 * LON - phase) * cos(LAT)^2
-    }
-  }
 
   RNetCDF::var.put.nc(nc, "temp", temp)
   RNetCDF::var.put.nc(nc, "u",    u)

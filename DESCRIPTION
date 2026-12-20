@@ -1,11 +1,12 @@
 Package: ncr
 Type: Package
-Title: Exploratory Visualization and Slicing of NetCDF Files in Base R
-Version: 0.8.0
+Title: Exploratory Visualization and Slicing of NetCDF and GrADS Files in Base R
+Version: 0.9.0
 Authors@R: person("Takeshi", "Enomoto", email = "takeshi.enomoto@gmail.com", role = c("aut", "cre"))
 Description: Provides a thin, interactive GrADS- and NCL-inspired S3 wrapper
     around 'RNetCDF' and base R graphics ('fields' and 'maps') for rapid
-    exploratory analysis and visualization of NetCDF files. Supports stateful
+    exploratory analysis and visualization of NetCDF (including regional
+    curvilinear grids) and binary GrADS (.ctl) files. Supports stateful
     and ad-hoc slicing across longitude, latitude, vertical level, and time,
     filled and line contours, self-scaling vector arrows, map projections,
     Hovmoeller diagrams with formatted time axes, and vertical cross-sections

@@ -72,12 +72,12 @@ nc_slice <- function(x,
     stop("'x' must be an 'ncr' object.", call. = FALSE)
   }
   if (isTRUE(x$env$closed) || is.null(x$env$handle)) {
-    stop("The NetCDF dataset is closed.", call. = FALSE)
+    stop("The dataset is closed.", call. = FALSE)
   }
 
   avail_vars <- names(x$meta$vars)
   if (length(avail_vars) == 0L) {
-    stop("No data variables found in NetCDF dataset.", call. = FALSE)
+    stop("No data variables found in dataset.", call. = FALSE)
   }
   if (is.null(var)) {
     var <- avail_vars[1L]
@@ -569,12 +569,16 @@ Summary.ncr_slice <- function(..., na.rm = FALSE) {
     )
   }
 
-  # Read minimal bounding slab from RNetCDF and subset if non-contiguous
+  # Read minimal bounding slab from backend and subset if non-contiguous
   start <- vapply(idx_list, min, integer(1))
   count <- vapply(idx_list, function(ix) max(ix) - min(ix) + 1L, integer(1))
 
-  raw <- RNetCDF::var.get.nc(x$env$handle, var, start = start, count = count,
-                             collapse = FALSE, unpack = TRUE)
+  raw <- if (identical(x$env$backend, "grads")) {
+    .read_grads_slab(x, var, start = start, count = count)
+  } else {
+    RNetCDF::var.get.nc(x$env$handle, var, start = start, count = count,
+                        collapse = FALSE, unpack = TRUE)
+  }
 
   # Subset exact relative indices if any dimension is non-contiguous or reordered
   rel_idx <- lapply(seq_len(ndims), function(i) idx_list[[i]] - start[i] + 1L)

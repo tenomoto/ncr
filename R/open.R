@@ -1,12 +1,15 @@
-#' Open, Close, and Inspect a NetCDF Dataset
+#' Open, Close, and Inspect a NetCDF or GrADS Dataset
 #'
-#' `nc_open()` opens a NetCDF dataset using `RNetCDF` and returns an S3 object
-#' of class `"ncr"` containing parsed dimension coordinates, CF metadata, and
-#' decoded timestamps. `nc_close()` closes the underlying NetCDF handle, and
-#' `nc_meta()` returns a structured metadata summary of class `"ncr_meta"`.
+#' `nc_open()` opens a NetCDF dataset (via `RNetCDF`) or a binary GrADS dataset
+#' (via its `.ctl` control file) transparently and returns an S3 object of class
+#' `"ncr"` containing parsed dimension coordinates, metadata, and decoded
+#' timestamps. `nc_close()` closes the underlying file handle, and `nc_meta()`
+#' returns a structured metadata summary of class `"ncr_meta"`.
 #'
-#' @param path Path to a NetCDF file (for `nc_open()`).
-#' @param write Logical; if `TRUE`, opens the file for writing (default `FALSE`).
+#' @param path Path to a NetCDF file or a GrADS `.ctl` control file (for
+#'   `nc_open()`).
+#' @param write Logical; if `TRUE`, opens a NetCDF file for writing (default
+#'   `FALSE`; not supported for GrADS datasets).
 #' @param x An `"ncr"` object returned by `nc_open()`.
 #' @param object An `"ncr"` object (for `summary()`).
 #' @param ... Additional arguments passed to print/summary methods.
@@ -26,14 +29,19 @@ nc_open <- function(path, write = FALSE) {
     stop("'path' must be a non-empty character string.", call. = FALSE)
   }
   if (!file.exists(path)) {
-    stop(sprintf("NetCDF file not found: '%s'", path), call. = FALSE)
+    stop(sprintf("Dataset file not found: '%s'", path), call. = FALSE)
+  }
+
+  if (.is_grads_ctl(path)) {
+    return(.open_grads(path, write = write))
   }
 
   handle <- RNetCDF::open.nc(path, write = isTRUE(write))
   env <- new.env(parent = emptyenv())
-  env$handle <- handle
-  env$closed <- FALSE
-  env$path   <- normalizePath(path, mustWork = FALSE)
+  env$backend <- "netcdf"
+  env$handle  <- handle
+  env$closed  <- FALSE
+  env$path    <- normalizePath(path, mustWork = FALSE)
 
   reg.finalizer(env, function(e) {
     if (!isTRUE(e$closed) && !is.null(e$handle)) {
@@ -62,7 +70,11 @@ nc_close <- function(x) {
     stop("'x' must be an 'ncr' object.", call. = FALSE)
   }
   if (!isTRUE(x$env$closed) && !is.null(x$env$handle)) {
-    RNetCDF::close.nc(x$env$handle)
+    if (identical(x$env$backend, "grads")) {
+      .close_grads_handle(x$env$handle)
+    } else {
+      RNetCDF::close.nc(x$env$handle)
+    }
     x$env$closed <- TRUE
     x$env$handle <- NULL
   }
@@ -88,7 +100,8 @@ names.ncr <- function(x) {
 #' @export
 print.ncr <- function(x, ...) {
   status <- if (isTRUE(x$env$closed)) "closed" else "open"
-  cat(sprintf("<ncr NetCDF [%s]> %s\n", status, basename(x$path)))
+  fmt_lbl <- if (identical(x$env$backend, "grads")) "GrADS" else "NetCDF"
+  cat(sprintf("<ncr %s [%s]> %s\n", fmt_lbl, status, basename(x$path)))
   dims <- x$meta$dims
   if (length(dims) > 0L) {
     dim_str <- vapply(dims, function(d) {
@@ -142,7 +155,8 @@ summary.ncr <- function(object, ...) {
 #' @rdname nc_open
 #' @export
 print.ncr_meta <- function(x, ...) {
-  cat("NetCDF File:", x$path, "\n")
+  hdr <- if (identical(x$backend, "grads")) "GrADS Control File:" else "NetCDF File:"
+  cat(hdr, x$path, "\n")
   if (length(x$gatts) > 0L) {
     cat("Global Attributes:\n")
     for (nm in names(x$gatts)) {

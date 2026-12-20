@@ -2,21 +2,32 @@
 % Please edit documentation in R/example.R
 \name{nc_example}
 \alias{nc_example}
-\title{Create a Synthetic 4D Atmospheric NetCDF Dataset}
+\title{Create a Synthetic 4D Atmospheric Dataset (NetCDF or GrADS)}
 \usage{
-nc_example(file = tempfile(pattern = "ncr_demo_", fileext = ".nc"))
+nc_example(
+  file = NULL,
+  format = c("netcdf", "grads"),
+  endian = c("little", "big")
+)
 }
 \arguments{
-\item{file}{Destination file path (defaults to a temporary `.nc` file).}
+\item{file}{Destination file path. Defaults to a temporary `.nc` file when
+`format = "netcdf"` or a temporary `.ctl` file when `format = "grads"`.}
+
+\item{format}{Output dataset format: `"netcdf"` (default) or `"grads"`.}
+
+\item{endian}{Byte order when `format = "grads"`: `"little"` (default) or
+`"big"`.}
 }
 \value{
-The file path `file` (invisibly or visibly as a character string).
+The file path `file` (a `.nc` path for NetCDF or `.ctl` path for GrADS).
 }
 \description{
-Generates a CF-compliant 4D (`lon`, `lat`, `lev`, `time`) NetCDF file using
-`RNetCDF` with realistic synthetic meteorological fields: air temperature
-(`temp`), zonal wind (`u`), meridional wind (`v`), and sea-level pressure
-(`slp`). Useful for interactive exploration, examples, and tests.
+Generates a CF-compliant 4D (`lon`, `lat`, `lev`, `time`) NetCDF file (using
+`RNetCDF`) or binary GrADS dataset (`.ctl` + `.grd`) with realistic synthetic
+meteorological fields: air temperature (`temp`), zonal wind (`u`), meridional
+wind (`v`), and sea-level pressure (`slp`). Useful for interactive
+exploration, examples, and tests.
 }
 \examples{
 f <- nc_example()
